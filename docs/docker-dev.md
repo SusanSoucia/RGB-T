@@ -182,6 +182,32 @@ curl http://localhost:17800/health/db     # {"db":"ok","version":"PostgreSQL 16.
 
 打开接口文档：<http://localhost:17800/docs>
 
+起前端（静态站点，宿主端口 17880）：
+
+```powershell
+docker compose --profile web up -d
+# 打开 http://localhost:17880/
+```
+
+### 3.1 方案 A（异步检测）新增的启动参数
+
+`.env` 里新增这些开关（都有默认值，不写也能跑）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `MAX_PROCESS_FRAMES` | 100 | 每个任务最多处理多少帧（均匀铺满整段视频） |
+| `DETECT_WORKERS` | 1 | 后台检测线程数。**必须为 1**：ultralytics `predict` 非线程安全，单卡也只够一个进程 |
+| `DB_FLUSH_EVERY` / `DB_COMMIT_EVERY` | 10 / 50 | 批量写库节奏，比逐帧快 2–3 倍 |
+| `SEEK_SAMPLE_THRESHOLD` | 16 | 抽帧步长 ≥ 该值时改用 seek 采样（长视频快 3–5 倍） |
+| `WARMUP_ON_START` | true | 启动时预热模型；开发频繁 reload 可设 false |
+| `WS_BACKLOG` / `WS_IDLE_TIMEOUT_S` | 256 / 15 | WebSocket 队列长度与空闲心跳间隔 |
+
+⚠️ **生产必须单进程**（`--workers 1`）：事件总线是进程内实现，多 worker 时 WebSocket 和检测线程
+可能落在不同进程，消息收不到。要横向扩展需先换 Redis Pub/Sub（方案 C）。
+
+⚠️ 崩溃/重启后，启动日志里会出现 `[info] 启动恢复：重新排队 N 个任务`——这是把之前没跑完的
+`pending`/`running` 任务重新拉到队列，属于正常行为。
+
 ---
 
 ## 4. 日常命令速查
