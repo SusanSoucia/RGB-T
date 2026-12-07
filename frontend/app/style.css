@@ -515,3 +515,19 @@ canvas#stage {
 .ctxmenu button:hover:not(:disabled) { background: #f1f5f9; }
 .ctxmenu button:disabled { color: #9aa3af; cursor: default; }
 .ctxmenu .ctx-sep { height: 1px; background: var(--bd); margin: 4px 6px; }
+
+
+/* ---------------- 区域数值输入（百分比） ---------------- */
+.rect-inputs {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin: 10px 0 6px; padding: 10px; background: #f8fafc;
+  border: 1px solid var(--bd); border-radius: 8px;
+}
+.rect-inputs label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--mut); white-space: nowrap;
+}
+.rect-inputs input {
+  width: 72px; padding: 5px 6px; border: 1px solid var(--bd);
+  border-radius: 6px; font-size: 12px; color: var(--fg); background: #fff;
+}

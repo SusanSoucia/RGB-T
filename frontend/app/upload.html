@@ -23,7 +23,10 @@
           <h2>1. 选择文件</h2>
           <label class="fld">可见光视频或图片</label>
           <input type="file" id="fileRgb" accept="video/*,image/*" />
-          <label class="fld">红外文件（可选，成对才会有 T / 融合模式）</label>
+          <p class="muted-small" style="margin:6px 0 0">
+            选完文件会<b>立刻</b>用本地视频的首帧做预览，不必等上传完成就能画框。
+          </p>
+          <label class="fld">红外文件（可选，成对才会用 T / 融合模式）</label>
           <input type="file" id="fileIr" accept="video/*,image/*" />
           <div class="row-btns">
             <button class="btn primary" id="btnUpload">上传</button>
@@ -34,8 +37,18 @@
         <div class="card" id="cardRegion" style="display:none">
           <h2>2. 划定警戒区域</h2>
           <p class="muted-small" style="margin:0 0 8px">
-            在右侧画面上<b>按住左键拖出一个矩形</b>，松开后可保存。
+            两种方式任选：① 在右侧画面上<b>按住左键拖出矩形</b>；
+            ② 直接在下面填<b>百分比</b>后按回车（Ctrl/⌘+回车 = 直接保存）。
           </p>
+
+          <div class="rect-inputs">
+            <label>左 X <input id="rx" type="number" min="0" max="100" step="0.1" value="10" /> %</label>
+            <label>上 Y <input id="ry" type="number" min="0" max="100" step="0.1" value="10" /> %</label>
+            <label>宽 W <input id="rw" type="number" min="0.5" max="100" step="0.1" value="40" /> %</label>
+            <label>高 H <input id="rh" type="number" min="0.5" max="100" step="0.1" value="40" /> %</label>
+            <button class="btn sm" id="btnApplyNums">应用到画面</button>
+          </div>
+
           <div class="row-btns">
             <button class="btn primary" id="btnSaveRegion" disabled>保存区域</button>
             <button class="btn" id="btnClearDrag" disabled>清除本次框选</button>
@@ -65,14 +78,14 @@
       <!-- 右栏：画面 -->
       <div class="card" style="padding:12px">
         <canvas id="stage" width="960" height="540"></canvas>
-        <div class="hint-line" id="stageHint">上传文件后，这里显示画面，可拖拽画框。</div>
+        <div class="hint-line" id="stageHint">选择文件后这里立刻显示首帧，可拖拽画框或输入百分比。</div>
       </div>
     </div>
   </main>
 
   <div id="toast" class="toast"></div>
-  <script src="config.js"></script>
-  <script src="common.js"></script>
-  <script src="pages/upload.js"></script>
+  <script src="config.js?v=20261207h"></script>
+  <script src="common.js?v=20261207h"></script>
+  <script src="pages/upload.js?v=20261207h"></script>
 </body>
 </html>
