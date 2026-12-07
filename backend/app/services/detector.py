@@ -178,6 +178,32 @@ def reset_detector() -> None:
     _detectors.clear()
 
 
+def warmup_detectors() -> None:
+    """启动时预热：把"第一次推理"的十几秒从首个任务里挪到服务启动阶段。
+
+    为什么需要：`UAVDetector.__init__` 会加载权重并做 2 次预热推理，CUDA
+    上下文初始化 + cuDNN autotune 首次可能耗时 10–20 秒。如果不在启动时做，
+    用户提交的第一个任务会先卡这么久才开始出帧——实测首个 frame 延迟 23.7s，
+    而任务本身只有 33s，体感极差。
+
+    失败不影响启动：权重没配好/没有 GPU 时只打日志，任务运行期再回落到
+    stub 或报 MODEL_NOT_LOADED。
+    """
+    import numpy as np
+
+    for modality in ("rgb", "ir"):
+        weights = settings.ir_weights if modality == "ir" else settings.rgb_weights
+        if not weights:
+            continue
+        try:
+            det = get_detector(modality)
+            # 正式预热：走一次完整 detect，覆盖预处理 + 推理 + 后处理
+            det.detect(np.zeros((256, 320, 3), dtype=np.uint8), modality, 0)
+            logger.info("检测器 %s 预热完成", modality)
+        except Exception:  # noqa: BLE001
+            logger.exception("检测器 %s 预热失败（任务运行期会再试）", modality)
+
+
 def _iou(a: Box, b: Box) -> float:
     ix1, iy1 = max(a.x1, b.x1), max(a.y1, b.y1)
     ix2, iy2 = min(a.x2, b.x2), min(a.y2, b.y2)

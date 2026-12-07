@@ -97,4 +97,7 @@ COPY backend/ /app
 RUN useradd -m -u 10001 appuser && chown -R appuser:appuser /app
 USER appuser
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# 必须是**单进程**：方案 A 的事件总线（services/events.py）是进程内实现，
+# 多 worker 时 WebSocket 可能连到 A 进程、而检测线程跑在 B 进程，消息永远收不到。
+# 需要横向扩展时：把事件总线换成 Redis Pub/Sub（方案 C），再放开 --workers。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

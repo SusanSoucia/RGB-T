@@ -1,4 +1,4 @@
-"""检测管线编排。
+"""检测管线编排（方案 A：流式执行）。
 
 一条任务跑完的完整链路：
 
@@ -6,15 +6,26 @@
          → 落框（detections）→ 侵入判定 → 告警归并（alerts）
          → 帧级汇总（frame_results）→ 回填任务状态与耗时
 
-设计要点：
-- 这里**不碰 HTTP**，只依赖 Session 和 services，所以可以被脚本/测试直接调用；
+与改造前的区别（方案 A）：
+
+1. **不再 `list(iter_frame_pairs(...))`**：边解码边处理，首帧结果立刻就能出，
+   长视频不会再"先解码完再开始检测"。
+2. **批量落库**：每 `db_flush_every` 帧 flush 一次、每 `db_commit_every` 帧
+   commit 一次，而不是每帧 flush。GPU 推理很快时，DB 才是瓶颈。
+3. **逐帧推送**：每处理完一帧就往事件总线发一条消息，WebSocket 订阅者
+   实时拿到框，前端不用等任务结束。
+4. **告警归并加了内存缓存**：同一区域在归并窗口内不再每帧查库。
+
+设计约束保持不变：
+- 这里**不碰 HTTP**，只依赖 Session 和 services，可被脚本/测试直接调用；
 - 检测能力通过 `get_detector()` 注入，换成真模型时本文件不用改；
-- 时间口径严格按 docs/api.md：`elapsed_ms = finished_at - queued_at`（端到端），
+- 时间口径：`elapsed_ms = finished_at - queued_at`（端到端），
   `inference_ms_total` 只统计模型推理那部分。
 """
 
 from __future__ import annotations
 
+import itertools
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +48,8 @@ from app.models import (
 )
 from app.models.enums import DetectionMode, RequestMode
 from app.services.detector import Box, get_detector, merge_boxes
-from app.services.frames import iter_frame_pairs, save_frame_image
+from app.services.events import bus
+from app.services.frames import expected_samples, iter_frame_pairs, save_frame_image
 from app.services.imaging import ImageStats
 from app.services.intrusion import bbox_center, region_contains
 from app.services.selector import decide_mode, validate_manual_mode
@@ -66,6 +78,9 @@ def _resolve_mode(
     return mode, "用户手动指定模式"
 
 
+_MISSING = object()
+
+
 def _upsert_alert(
     db: Session,
     task: DetectTask,
@@ -77,228 +92,330 @@ def _upsert_alert(
     ts_ms: int | None,
     snapshot_rel: str | None,
     now: datetime,
-) -> None:
+    cache: dict[int, tuple[Alert, float, float]],
+) -> Alert | None:
     """告警归并（docs/api.md §8.1）。
 
     同一 (media, region) 上，时间窗内且位置相近的判定并入原告警，
     只累加 occurrence_count——避免视频 25fps 下告警刷屏。
+
+    方案 A 的优化：本次运行内把"该区域最近的告警 + 它的中心点"缓存在内存里，
+    命中窗口时直接内存比较，不再每帧 `select` 一次数据库。
+
+    返回值：**只有新建告警时**返回对象（此时还没有 id，调用方 flush 后再回填
+    detection_id）。归并路径返回 None——这也是"能批量 flush"的关键。
     """
-    last = db.scalar(
-        select(Alert)
-        .where(
-            Alert.media_id == media.id,
-            Alert.region_id == region.id,
-            Alert.status == AlertStatus.unconfirmed,
+    entry = cache.get(region.id, _MISSING)
+    if entry is _MISSING:
+        alert = db.scalar(
+            select(Alert)
+            .where(
+                Alert.media_id == media.id,
+                Alert.region_id == region.id,
+                Alert.status == AlertStatus.unconfirmed,
+            )
+            .order_by(Alert.last_seen_at.desc())
+            .limit(1)
         )
-        .order_by(Alert.last_seen_at.desc())
-        .limit(1)
-    )
-
-    if last is not None:
-        delta_s = (now - last.last_seen_at).total_seconds()
-        same_place = True
-        if last.detection_id is not None:
-            prev = db.get(Detection, last.detection_id)
+        cx, cy = box.center
+        if alert is not None and alert.detection_id is not None:
+            prev = db.get(Detection, alert.detection_id)
             if prev is not None:
-                px, py = bbox_center(prev.x1, prev.y1, prev.x2, prev.y2)
-                cx, cy = box.center
-                same_place = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5 <= settings.alert_merge_distance
+                cx, cy = bbox_center(prev.x1, prev.y1, prev.x2, prev.y2)
+        cache[region.id] = (alert, cx, cy)
+        entry = cache[region.id]
 
-        if delta_s <= settings.alert_merge_window_s and same_place:
-            last.occurrence_count += 1
-            last.last_seen_at = now
-            last.score_max = max(last.score_max, box.score)
-            if snapshot_rel and not last.snapshot_path:
-                last.snapshot_path = snapshot_rel
-            return
+    alert, prev_cx, prev_cy = entry
+    cur_cx, cur_cy = box.center
 
-    db.add(
-        Alert(
-            owner_id=task.owner_id,
-            task_id=task.id,
-            media_id=media.id,
-            region_id=region.id,
-            detection_id=detection.id,
-            frame_index=frame_index,
-            frame_ts_ms=ts_ms,
-            score_max=box.score,
-            snapshot_path=snapshot_rel,
-            status=AlertStatus.unconfirmed,
-            first_seen_at=now,
-            last_seen_at=now,
-            occurrence_count=1,
+    if alert is not None:
+        delta_s = (now - alert.last_seen_at).total_seconds()
+        same_place = (
+            ((prev_cx - cur_cx) ** 2 + (prev_cy - cur_cy) ** 2) ** 0.5
+            <= settings.alert_merge_distance
         )
+        if delta_s <= settings.alert_merge_window_s and same_place:
+            alert.occurrence_count += 1
+            alert.last_seen_at = now
+            alert.score_max = max(alert.score_max, box.score)
+            if snapshot_rel and not alert.snapshot_path:
+                alert.snapshot_path = snapshot_rel
+            cache[region.id] = (alert, cur_cx, cur_cy)
+            return None
+
+    new_alert = Alert(
+        owner_id=task.owner_id,
+        task_id=task.id,
+        media_id=media.id,
+        region_id=region.id,
+        # detection 还没 flush，拿不到 id；先留空，调用方 flush 后回填
+        detection_id=None,
+        frame_index=frame_index,
+        frame_ts_ms=ts_ms,
+        score_max=box.score,
+        snapshot_path=snapshot_rel,
+        status=AlertStatus.unconfirmed,
+        first_seen_at=now,
+        last_seen_at=now,
+        occurrence_count=1,
     )
+    db.add(new_alert)
+    cache[region.id] = (new_alert, cur_cx, cur_cy)
+    return new_alert
 
 
-def run_task(db: Session, task: DetectTask, media: Media) -> None:
-    """执行一条检测任务。异常会被写进 task.status / error_message 后抛出。"""
+def _publish(task_id: int, message: dict) -> None:
+    bus.publish(task_id, message)
+
+
+def _fail(db: Session, task_id: int, message: str, code: str, t0: float) -> None:
+    """失败收尾：先把会话恢复干净，再重新取对象，避免 rollback 后的过期属性。"""
+    db.rollback()
+    task = db.get(DetectTask, task_id)
+    if task is None:  # pragma: no cover - 任务被并发删除
+        return
+    task.status = TaskStatus.failed
+    task.error_message = message[:500]
+    task.finished_at = _now()
+    task.elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    db.commit()
+    _publish(task_id, {
+        "type": "error", "task_id": task_id, "code": code, "message": message,
+    })
+
+
+def run_task(db: Session, task_id: int) -> None:
+    """执行一条检测任务（后台线程入口）。
+
+    失败不会抛给调用方（runner 会兜底），但会把状态、错误信息和事件都写好，
+    前端据此能拿到明确的失败原因。
+    """
+    task = db.get(DetectTask, task_id)
+    if task is None:  # pragma: no cover - 任务被删除
+        return
+
     t0 = time.perf_counter()
     task.status = TaskStatus.running
     task.started_at = _now()
     db.flush()
+    _publish(task_id, {
+        "type": "started", "task_id": task_id,
+        "queued_at": task.queued_at.isoformat() if task.queued_at else None,
+    })
+
+    media = db.get(Media, task.media_id)
+    if media is None:
+        _fail(db, task_id, "媒体不存在或已被删除", "MEDIA_NOT_FOUND", t0)
+        return
 
     try:
-        rgb_path = _abs(media.stored_path)
-        ir_path = _abs(media.ir_stored_path) if media.has_ir else None
-        has_rgb = rgb_path is not None and rgb_path.exists()
-        has_ir = ir_path is not None and ir_path.exists()
-        is_video = media.media_type.value == "video"
-
-        if not has_rgb and not has_ir:
-            raise ApiError("MEDIA_NOT_FOUND", "媒体文件不存在或不可读", 422)
-
-        frames = list(
-            iter_frame_pairs(
-                rgb_path if has_rgb else ir_path,
-                ir_path,
-                is_video=is_video,
-                stride=media.frame_stride or 1,
-                max_frames=settings.max_process_frames,
-            )
-        )
-        if not frames:
-            raise ApiError("MEDIA_UNSUPPORTED_FORMAT", "无法从该媒体中解出任何帧", 415)
-
-        # ---- 选模态：用第一帧的可见光统计量做判断 ----
-        first = frames[0]
-        stats_rgb = (
-            ImageStats.from_bgr(first.rgb) if first.rgb is not None else None
-        )
-        mode, reason = _resolve_mode(
-            task, has_rgb=has_rgb or (first.rgb is not None), has_ir=has_ir, stats_rgb=stats_rgb
-        )
-        task.actual_mode = mode
-        task.decision_reason = reason
-        task.ref_modality = (
-            ReferenceModality.ir if mode == DetectionMode.ir else ReferenceModality.rgb
-        )
-
-        det_rgb = get_detector("rgb")
-        det_ir = get_detector("ir") if (has_ir or mode == DetectionMode.ir) else None
-
-        regions = list(
-            db.scalars(
-                select(Region).where(
-                    Region.media_id == media.id, Region.is_active.is_(True)
-                )
-            )
-        )
-
-        inference_ms_total = 0
-        processed = 0
-        ref_modality = task.ref_modality
-
-        for fp in frames:
-            # ---------- 检测 ----------
-            t_inf = time.perf_counter()
-            boxes: list[Box] = []
-            if mode == DetectionMode.rgb:
-                if fp.rgb is not None:
-                    boxes = det_rgb.detect(fp.rgb, "rgb", fp.frame_index)
-            elif mode == DetectionMode.ir:
-                if fp.ir is not None and det_ir is not None:
-                    boxes = det_ir.detect(fp.ir, "ir", fp.frame_index)
-            else:  # fusion：两路各测一遍，再按 IoU 合并（结果级融合）
-                b_rgb = det_rgb.detect(fp.rgb, "rgb", fp.frame_index) if fp.rgb is not None else []
-                b_ir = (
-                    det_ir.detect(fp.ir, "ir", fp.frame_index)
-                    if (fp.ir is not None and det_ir is not None)
-                    else []
-                )
-                boxes = merge_boxes(b_rgb, b_ir)
-            infer_ms = int((time.perf_counter() - t_inf) * 1000)
-            inference_ms_total += infer_ms
-
-            # ---------- 落图（前端要按帧取图叠加框）----------
-            ref_img = fp.ir if mode == DetectionMode.ir else fp.rgb
-            if ref_img is None:
-                ref_img = fp.rgb if fp.rgb is not None else fp.ir
-            snapshot_rel = save_frame_image(media.id, fp.frame_index, ref_img)
-
-            # ---------- 落框 ----------
-            det_rows: list[Detection] = []
-            for b in boxes:
-                row = Detection(
-                    task_id=task.id,
-                    frame_index=fp.frame_index,
-                    frame_ts_ms=fp.ts_ms,
-                    class_name=b.class_name,
-                    score=b.score,
-                    x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2,
-                    ref_modality=ref_modality,
-                )
-                db.add(row)
-                det_rows.append(row)
-            db.flush()  # 拿到 detection.id，告警要引用
-
-            # ---------- 侵入判定 ----------
-            hits: dict[int, tuple[Region, Box, Detection]] = {}
-            if regions:
-                for b, row in zip(boxes, det_rows):
-                    cx, cy = b.center
-                    for r in regions:
-                        if region_contains(
-                            r.points, cx, cy,
-                            boundary_inclusive=settings.region_boundary_inclusive,
-                        ):
-                            key = r.id
-                            if key not in hits or b.score > hits[key][1].score:
-                                hits[key] = (r, b, row)
-                            break
-
-            # ---------- 告警（按区域聚合，一帧一区域最多一条）----------
-            now = _now()
-            for r, b, row in hits.values():
-                _upsert_alert(
-                    db, task, media, r, b, row,
-                    fp.frame_index, fp.ts_ms, snapshot_rel, now,
-                )
-
-            # ---------- 帧级汇总 ----------
-            db.add(
-                FrameResult(
-                    task_id=task.id,
-                    frame_index=fp.frame_index,
-                    frame_ts_ms=fp.ts_ms,
-                    target_count=len(boxes),
-                    intrusion_count=len(hits),
-                    max_score=max((b.score for b in boxes), default=None),
-                    inference_ms=infer_ms,
-                    snapshot_path=snapshot_rel,
-                )
-            )
-            processed += 1
-
-        # ---------- 回填任务 ----------
-        task.frames_processed = processed
-        task.inference_ms_total = inference_ms_total
-        task.finished_at = _now()
-        task.elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        task.model_version = f"{settings.detector_backend}-v1"
-        task.confidence_threshold = settings.default_confidence
-        task.iou_threshold = settings.default_iou
-        task.imgsz = settings.default_imgsz
-        task.status = TaskStatus.succeeded
-        task.error_message = None
-        db.commit()
-
+        _execute(db, task, media, t0)
     except ApiError as exc:
-        db.rollback()
-        task.status = TaskStatus.failed
-        task.error_message = exc.message
-        task.finished_at = _now()
-        task.elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        db.commit()
-        raise
-
+        _fail(db, task_id, exc.message, exc.code, t0)
     except Exception as exc:  # noqa: BLE001
-        db.rollback()
-        task.status = TaskStatus.failed
-        task.error_message = f"{type(exc).__name__}: {exc}"
-        task.finished_at = _now()
-        task.elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        db.commit()
-        raise ApiError(
-            "INFERENCE_FAILED", "推理过程出错", 500, {"error": f"{type(exc).__name__}: {exc}"}
-        ) from exc
+        _fail(db, task_id, f"{type(exc).__name__}: {exc}", "INFERENCE_FAILED", t0)
+
+
+def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
+    rgb_path = _abs(media.stored_path)
+    ir_path = _abs(media.ir_stored_path) if media.has_ir else None
+    has_rgb = rgb_path is not None and rgb_path.exists()
+    has_ir = ir_path is not None and ir_path.exists()
+    is_video = media.media_type.value == "video"
+
+    if not has_rgb and not has_ir:
+        raise ApiError("MEDIA_NOT_FOUND", "媒体文件不存在或不可读", 422)
+
+    stride = media.frame_stride or 1
+    limit = settings.max_process_frames
+    total_est = (
+        expected_samples(media.total_frames, stride, limit) if is_video else 1
+    )
+
+    frames_iter = iter_frame_pairs(
+        rgb_path if has_rgb else ir_path,
+        ir_path,
+        is_video=is_video,
+        stride=stride,
+        max_frames=limit,
+    )
+
+    # 先取第一帧：自动选模态要用它的亮度/对比度统计
+    first = next(frames_iter, None)
+    if first is None:
+        raise ApiError("MEDIA_UNSUPPORTED_FORMAT", "无法从该媒体中解出任何帧", 415)
+
+    stats_rgb = ImageStats.from_bgr(first.rgb) if first.rgb is not None else None
+    mode, reason = _resolve_mode(
+        task,
+        has_rgb=has_rgb or (first.rgb is not None),
+        has_ir=has_ir,
+        stats_rgb=stats_rgb,
+    )
+    task.actual_mode = mode
+    task.decision_reason = reason
+    task.ref_modality = (
+        ReferenceModality.ir if mode == DetectionMode.ir else ReferenceModality.rgb
+    )
+    db.flush()
+
+    det_rgb = get_detector("rgb")
+    det_ir = get_detector("ir") if (has_ir or mode == DetectionMode.ir) else None
+
+    regions = list(
+        db.scalars(
+            select(Region).where(
+                Region.media_id == media.id, Region.is_active.is_(True)
+            )
+        )
+    )
+
+    _publish(task.id, {
+        "type": "started", "task_id": task.id, "total": total_est,
+        "mode": mode.value, "reason": reason, "ref_modality": task.ref_modality.value,
+        "media_id": media.id, "is_video": is_video,
+    })
+
+    inference_ms_total = 0
+    processed = 0
+    ref_modality = task.ref_modality
+    alert_cache: dict[int, tuple[Alert, float, float]] = {}
+    flush_every = max(1, settings.db_flush_every)
+    commit_every = max(1, settings.db_commit_every)
+
+    for fp in itertools.chain([first], frames_iter):
+        # ---------- 检测 ----------
+        t_inf = time.perf_counter()
+        boxes: list[Box] = []
+        if mode == DetectionMode.rgb:
+            if fp.rgb is not None:
+                boxes = det_rgb.detect(fp.rgb, "rgb", fp.frame_index)
+        elif mode == DetectionMode.ir:
+            if fp.ir is not None and det_ir is not None:
+                boxes = det_ir.detect(fp.ir, "ir", fp.frame_index)
+        else:  # fusion：两路各测一遍，再按 IoU 合并（结果级融合）
+            b_rgb = det_rgb.detect(fp.rgb, "rgb", fp.frame_index) if fp.rgb is not None else []
+            b_ir = (
+                det_ir.detect(fp.ir, "ir", fp.frame_index)
+                if (fp.ir is not None and det_ir is not None)
+                else []
+            )
+            boxes = merge_boxes(b_rgb, b_ir)
+        infer_ms = int((time.perf_counter() - t_inf) * 1000)
+        inference_ms_total += infer_ms
+
+        # ---------- 落图（前端要按帧取图叠加框）----------
+        ref_img = fp.ir if mode == DetectionMode.ir else fp.rgb
+        if ref_img is None:
+            ref_img = fp.rgb if fp.rgb is not None else fp.ir
+        snapshot_rel = save_frame_image(media.id, fp.frame_index, ref_img)
+
+        # ---------- 落框 ----------
+        det_rows: list[Detection] = []
+        for b in boxes:
+            row = Detection(
+                task_id=task.id,
+                frame_index=fp.frame_index,
+                frame_ts_ms=fp.ts_ms,
+                class_name=b.class_name,
+                score=b.score,
+                x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2,
+                ref_modality=ref_modality,
+            )
+            db.add(row)
+            det_rows.append(row)
+
+        # ---------- 侵入判定 ----------
+        hits: dict[int, tuple[Region, Box, Detection]] = {}
+        if regions:
+            for b, row in zip(boxes, det_rows):
+                cx, cy = b.center
+                for r in regions:
+                    if region_contains(
+                        r.points, cx, cy,
+                        boundary_inclusive=settings.region_boundary_inclusive,
+                    ):
+                        key = r.id
+                        if key not in hits or b.score > hits[key][1].score:
+                            hits[key] = (r, b, row)
+                        break
+
+        # 告警要引用 detection.id，但**只有新建告警**才需要；归并路径完全在内存里完成，
+        # 所以绝大多数帧不再产生 flush，批量提交才真正生效。
+        now = _now()
+        new_alerts: list[tuple[Alert, Detection]] = []
+        for r, b, row in hits.values():
+            created = _upsert_alert(
+                db, task, media, r, b, row,
+                fp.frame_index, fp.ts_ms, snapshot_rel, now, alert_cache,
+            )
+            if created is not None:
+                new_alerts.append((created, row))
+        if new_alerts:
+            db.flush()
+            for alert_obj, det_row in new_alerts:
+                alert_obj.detection_id = det_row.id
+
+        # ---------- 帧级汇总 ----------
+        db.add(
+            FrameResult(
+                task_id=task.id,
+                frame_index=fp.frame_index,
+                frame_ts_ms=fp.ts_ms,
+                target_count=len(boxes),
+                intrusion_count=len(hits),
+                max_score=max((b.score for b in boxes), default=None),
+                inference_ms=infer_ms,
+                snapshot_path=snapshot_rel,
+            )
+        )
+
+        processed += 1
+        task.frames_processed = processed
+
+        # ---------- 批量落库（不再每帧 flush）----------
+        if processed % flush_every == 0:
+            db.flush()
+        if processed % commit_every == 0:
+            db.commit()
+
+        # ---------- 实时推送 ----------
+        _publish(task.id, {
+            "type": "frame",
+            "task_id": task.id,
+            "frame_index": fp.frame_index,
+            "ts_ms": fp.ts_ms,
+            "processed": processed,
+            "total": total_est,
+            "intrusion": bool(hits),
+            "region_ids": list(hits.keys()),
+            "inference_ms": infer_ms,
+            "has_image": snapshot_rel is not None,
+            "boxes": [
+                {
+                    "x1": b.x1, "y1": b.y1, "x2": b.x2, "y2": b.y2,
+                    "score": b.score, "class_name": b.class_name,
+                }
+                for b in boxes
+            ],
+        })
+
+    # ---------- 回填任务 ----------
+    db.flush()
+    task.frames_processed = processed
+    task.inference_ms_total = inference_ms_total
+    task.finished_at = _now()
+    task.elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    task.model_version = f"{settings.detector_backend}-v1"
+    task.confidence_threshold = settings.default_confidence
+    task.iou_threshold = settings.default_iou
+    task.imgsz = settings.default_imgsz
+    task.status = TaskStatus.succeeded
+    task.error_message = None
+    db.commit()
+
+    _publish(task.id, {
+        "type": "done", "task_id": task.id, "status": TaskStatus.succeeded.value,
+        "frames": processed, "elapsed_ms": task.elapsed_ms,
+        "inference_ms_total": inference_ms_total,
+    })

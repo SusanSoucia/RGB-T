@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from app.api import api_router
 from app.core.config import settings  # noqa: F401
 from app.core.errors import ApiError
 from app.db.session import engine
+from app.services.events import bus
+from app.services.runner import shutdown as shutdown_runner
 
 # MVP 前端：单文件、无需构建。后续换成 Vue 时，把这里指向构建产物即可。
 FRONTEND_DIR = Path("/app/frontend/mvp")
@@ -32,14 +35,41 @@ FRONTEND_DIR = Path("/app/frontend/mvp")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 事件总线需要拿到当前事件循环：后台线程 publish 时用它 call_soon_threadsafe
+    bus.bind_loop(asyncio.get_running_loop())
     try:
         with engine.connect() as conn:
             conn.execute(text("select 1"))
         print("[info] 数据库连接正常")
         print(f"[info] 推理后端 = {settings.detector_backend}")
+        print(f"[info] 后台检测线程数 = {settings.detect_workers}")
+        # 预热放在启动阶段：否则首个任务会先卡 10–20 秒（CUDA 初始化 + 模型加载）
+        if settings.warmup_on_start and settings.detector_backend == "ultralytics":
+            from app.services.detector import warmup_detectors
+
+            warmup_detectors()
+            print("[info] 检测模型预热完成")
+
+        # 启动恢复：把崩溃/重启前遗留的 pending/running 任务重新排队。
+        # 队列在进程内，不恢复的话这些任务会永远停在"排队中"。
+        from app.db.session import SessionLocal
+        from app.services.recovery import recover_orphan_tasks
+
+        _db = SessionLocal()
+        try:
+            info = recover_orphan_tasks(_db)
+            if info["requeued"] or info["failed"]:
+                print(
+                    f"[info] 启动恢复：重新排队 {len(info['requeued'])} 个任务"
+                    f"（{info['requeued']}），标记失败 {len(info['failed'])} 个（{info['failed']}）"
+                )
+        finally:
+            _db.close()
     except Exception as exc:  # noqa: BLE001
-        print(f"[warn] 数据库连接失败: {exc}")
+        print(f"[warn] 初始化失败: {exc}")
     yield
+    # 停服时不再接新任务；正在跑的放到一半会被取消，前端会收到 WS 断开
+    shutdown_runner(wait=False)
 
 
 app = FastAPI(

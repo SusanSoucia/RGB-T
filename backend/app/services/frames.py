@@ -41,6 +41,27 @@ class FramePair:
     ir: np.ndarray | None
 
 
+def effective_stride(total: int | None, stride: int, limit: int) -> int:
+    """实际抽帧步长：保证 limit 帧均匀铺满整段视频。
+
+    与 `iter_frame_pairs` 内部用的是同一份逻辑——把它抽出来是为了让
+    后台任务在**解码之前**就能算出"这一趟大概要处理多少帧"，用于进度条。
+    """
+    stride = max(1, int(stride))
+    limit = max(1, int(limit))
+    if total and total > 0:
+        return max(stride, math.ceil(total / limit))
+    return stride
+
+
+def expected_samples(total: int | None, stride: int, limit: int) -> int | None:
+    """预计会处理多少帧；总帧数未知时返回 None（进度条显示为不确定态）。"""
+    if not total or total <= 0:
+        return None
+    eff = effective_stride(total, stride, limit)
+    return min(int(limit), math.ceil(total / eff))
+
+
 def iter_frame_pairs(
     rgb_path: str | Path,
     ir_path: str | Path | None = None,
@@ -74,13 +95,46 @@ def iter_frame_pairs(
     total = int(cap_rgb.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
     # 有效步长：让 limit 帧均匀铺满整段，而不是只覆盖开头
-    eff_stride = stride
-    if total > 0:
-        eff_stride = max(stride, math.ceil(total / limit))
+    eff_stride = effective_stride(total, stride, limit)
 
     try:
         idx = 0
         yielded = 0
+
+        # ---- 大步长：seek 采样，别把整段视频解码一遍 ----
+        # 163 秒 / 9777 帧的视频要顺序读完才抽 100 帧，实测 20.7s；
+        # 直接 seek 到采样点约 5.9s。步长小时（短视频/逐帧）顺序读更划算。
+        if total > 0 and eff_stride >= settings.seek_sample_threshold:
+            while yielded < limit:
+                want = yielded * eff_stride
+                if want >= total:
+                    break
+
+                cap_rgb.set(cv2.CAP_PROP_POS_FRAMES, want)
+                ok_rgb, frame_rgb = cap_rgb.read()
+
+                frame_ir = None
+                if cap_ir is not None:
+                    cap_ir.set(cv2.CAP_PROP_POS_FRAMES, want)
+                    ok_ir, tmp = cap_ir.read()
+                    frame_ir = tmp if ok_ir else None
+
+                if not ok_rgb and frame_ir is None:
+                    break
+
+                # 用解码器回报的真实位置，避免个别封装 seek 不精确导致
+                # frame_index 与图像/时间戳对不上
+                actual = want
+                if ok_rgb:
+                    pos = int(cap_rgb.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+                    if 0 <= pos < total:
+                        actual = pos
+                ts = int(actual / fps * 1000) if fps > 0 else None
+                yield FramePair(frame_index=actual, ts_ms=ts, rgb=frame_rgb, ir=frame_ir)
+                yielded += 1
+            return
+
+        # ---- 小步长：顺序解码（seek 反而更慢）----
         while yielded < limit:
             ok_rgb, frame_rgb = cap_rgb.read()
             # 红外与可见光同步读取（同一帧号），长度不一致时以可见光为准

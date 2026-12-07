@@ -8,7 +8,7 @@ from app.schemas.auth import LoginIn, RegisterIn, TokenOut, UserOut
 from app.schemas.common import Page
 from app.schemas.media import MediaOut
 from app.schemas.region import RegionIn, RegionOut
-from app.schemas.task import DetectionOut, FrameOut, MediaBrief, TaskCreate, TaskOut
+from app.schemas.task import DetectionOut, FrameOut, MediaBrief, TaskBulkDelete, TaskCreate, TaskOut
 
 __all__ = [
     "AlertConfirmOut",
@@ -22,6 +22,7 @@ __all__ = [
     "RegisterIn",
     "RegionIn",
     "RegionOut",
+    "TaskBulkDelete",
     "TaskCreate",
     "TaskOut",
     "TokenOut",

@@ -224,10 +224,38 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/detect-tasks` | 发起检测 |
-| GET | `/api/detect-tasks` | 列表 |
+| GET | `/api/detect-tasks` | 列表（支持筛选/分页，见 §7.2） |
 | GET | `/api/detect-tasks/{id}` | 详情（含进度与耗时） |
 | GET | `/api/detect-tasks/{id}/detections` | 分页取检测框 |
+| DELETE | `/api/detect-tasks/{id}?delete_media=false` | 删除任务（可选连媒体文件一起删） |
+| POST | `/api/detect-tasks/bulk-delete` | 批量删除任务 |
 | POST | `/api/detect-tasks/{id}/cancel` | 取消（可选） |
+| WS | `/api/ws/tasks/{id}?token=<jwt>` | 实时推送进度与逐帧结果（方案 A 新增） |
+
+### 7.0 实时推送（WebSocket）
+
+发起检测后，任务在后台线程执行。前端连上 WS 即可逐帧拿到结果，
+不必等到任务结束，也不必轮询。
+
+- **鉴权**：浏览器 WebSocket 不能自定义请求头，所以 JWT 走 query 参数
+  `?token=...`。鉴权失败/非本人任务 → 直接 `close(1008)`。
+- **消息**（JSON，按时间顺序）：
+
+```jsonc
+{ "type": "started", "total": 99, "mode": "rgb", "reason": "光照与质量正常…", "ref_modality": "rgb" }
+{ "type": "frame", "frame_index": 0, "ts_ms": 0, "processed": 1, "total": 99,
+  "intrusion": true, "region_ids": [3], "inference_ms": 42, "has_image": true,
+  "boxes": [{ "x1": 0.4, "y1": 0.4, "x2": 0.6, "y2": 0.6, "score": 0.8, "class_name": "uav" }] }
+{ "type": "progress", "status": "running", "processed": 30 }   // 重连时的状态快照
+{ "type": "done", "status": "succeeded", "frames": 99, "elapsed_ms": 3800, "inference_ms_total": 2100 }
+{ "type": "error", "code": "INFERENCE_FAILED", "message": "…" }
+{ "type": "ping" }                                              // 15s 无事件时的心跳
+```
+
+- **建连时会先收到一条状态快照**：任务已结束就发 `done`/`error`，
+  进行中就发 `progress`——刷新页面不会"永远等不到消息"。
+- **降级**：WS 建连失败或异常断开时，前端应自动退回轮询
+  `GET /api/detect-tasks/{id}`（1s 间隔）。企业代理经常拦 WS，必须留这条路。
 
 **发起请求**
 ```json
@@ -321,6 +349,56 @@ pending ──► running ──► succeeded
 > 不要假设它连续，也不要把它当成"第几个样本"。
 
 ---
+
+### 7.2 任务管理：筛选与删除
+
+**列表筛选**（`GET /api/detect-tasks`，全部可选，可组合）：
+
+| 参数 | 说明 |
+|---|---|
+| `status` | `pending` / `running` / `succeeded` / `failed` / `timeout` |
+| `requested_mode` | `auto` / `rgb` / `ir` / `fusion` |
+| `q` | 媒体文件名关键字（模糊匹配，不区分大小写） |
+| `created_from` / `created_to` | 创建时间范围（ISO8601，如 `2026-12-01T00:00:00`） |
+| `media_id` | 只看某个媒体 |
+| `page` / `page_size` | 分页，`page_size` 上限 100 |
+
+返回的 `items[].media.size_bytes` 用来在列表里显示每个任务占用的磁盘。
+
+**删除**：
+
+- `DELETE /api/detect-tasks/{id}` → **204**
+  - 删任务记录 + 该任务的检测框、帧记录、告警、导出视频缓存
+  - `?delete_media=true` 时，**若该媒体已没有其它任务**，连媒体行、原始视频/红外文件、
+    抽帧目录一起删（磁盘立即释放）
+  - 任务处于 `pending/running` → **409 `TASK_RUNNING_CANNOT_DELETE`**（避免边写边删）
+- `POST /api/detect-tasks/bulk-delete`，body `{"ids": [...], "delete_media": false}` →
+  `{"deleted": n, "skipped": [{"id": 1, "reason": "..."}], "missing": [...]}`
+- `DELETE /api/media/{id}` → 204，同样清原始文件与抽帧目录（媒体管理用）
+
+**任务中断恢复**：
+
+- `POST /api/detect-tasks/{id}/retry` → **202**：重新执行一条任务（先删旧结果、重置计数，
+  再入队）。`pending/running` 状态下返回 **409 `TASK_ALREADY_RUNNING`**。
+- **启动恢复**：队列是进程内线程池，进程崩溃/重启会丢掉未执行的任务。服务启动时会
+  自动扫描 `pending` / `running` 的任务并重新排队（`services/recovery.py`）；
+  若媒体源文件已不存在，则直接标记 `failed` 并写明原因。
+- 重跑前会清理 `frame_results`（该表有 `(task_id, frame_index)` 唯一约束），
+  否则第二次跑到同一帧会撞唯一键。
+- `submit()` 内部有去重集合，同一条任务不会被重复提交执行。
+
+> 注意：**只删任务不会释放视频占用的磁盘**——帧图和原始视频是按媒体存的。
+> 要真正释放空间，删除时选 `delete_media=true`，或直接删媒体。
+> 前端任务列表**只有一次确认**：取消不做任何改动；确定即按 `delete_media=true` 删干净
+> （同一媒体若还有其它任务，则保留媒体文件，其余记录照常删除）。
+
+> 前端交互（2026-12-07 起）：任务列表用**页面内确认框**，不再调用 `window.confirm`
+> （浏览器勾了“阻止此页面再创建更多对话框”后 `confirm()` 会直接返回 false，表现为“点了没反应”）。
+> 表格支持右键菜单：全选此页 / 取消全选 / 删除选中。
+
+**删除时涉及的表**（已用 `task_mgmt_check.py` 逐表断言无残留）：
+`detect_tasks`、`detections`、`frame_results`、`alerts`（按 `task_id`）；
+删媒体时额外清 `regions`、`alerts`、`detect_tasks`（按 `media_id`，走外键 CASCADE）。
 
 ## 8. 告警 `/api/alerts`
 

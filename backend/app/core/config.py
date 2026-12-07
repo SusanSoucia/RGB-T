@@ -68,6 +68,26 @@ class Settings(BaseSettings):
     # 半精度只在 GPU 上有意义（CPU 上会报错），默认关。
     detect_half: bool = False
 
+    # ---- 后台执行（方案 A：异步 + 流式）----
+    # 任务不再同步跑在请求里，而是丢进线程池，接口立刻返回。
+    # **线程数固定为 1**：ultralytics 的 predict 非线程安全，同一个模型实例
+    # 被多线程并发调用会得到错乱的框；要并发必须多进程（方案 C）。
+    detect_workers: int = 1
+    # 每 N 帧 flush / 每 M 帧 commit。GPU 很快时 DB 才是瓶颈，批量提交能快 2–3 倍。
+    db_flush_every: int = 10
+    db_commit_every: int = 50
+    # WebSocket 订阅队列上限（满了丢最旧，绝不让慢客户端拖住后台线程）
+    ws_backlog: int = 256
+    # 多久没有事件就发一次心跳（秒），同时用来发现半死连接
+    ws_idle_timeout_s: float = 15.0
+    # 启动时预热检测模型：把首次推理的 10–20 秒从"第一个任务"挪到"服务启动"。
+    # 开发时改代码会触发 --reload，每次重启都预热会变慢，可临时设 false。
+    warmup_on_start: bool = True
+    # 抽帧步长 >= 该值时改用 seek 采样（不再顺序解完整段视频）。
+    # 实测：9777 帧的视频顺序解码 20.7s，seek 采 100 帧约 5.9s（3.5 倍）。
+    # 步长小的时候顺序解码更划算（视频短、几乎每帧都要），所以用阈值切换。
+    seek_sample_threshold: int = 16
+
     # ---- 标注视频导出 ----
     render_dir: str = "/data/uploads/renders"
     # 导出视频最多渲染多少帧（防止长视频把 CPU 占满）

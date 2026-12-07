@@ -7,16 +7,18 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.deps import current_user, get_db, owned_or_admin
 from app.core.errors import ApiError, not_found
-from app.models import Media, MediaStatus, MediaType, User
+from app.models import DetectTask, Media, MediaStatus, MediaType, User
+from app.models.enums import TaskStatus
 from app.schemas import MediaOut, Page
 from app.services.frames import frame_image_path
 from app.services.imaging import guess_is_video, probe_media
+from app.services.storage import purge_media_files, purge_task_files
 
 import cv2
 
@@ -174,10 +176,39 @@ def delete_media(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """级联删除：任务、检测框、帧记录、区域、告警都会跟着删（外键 ON DELETE CASCADE）。"""
+    """级联删除 + 磁盘清理。
+
+    数据库：任务、检测框、帧记录、区域、告警跟着删（外键 ON DELETE CASCADE）。
+    磁盘：原始视频/红外文件、该媒体的抽帧目录、各任务的导出视频一并删除——
+    以前只删库不删文件，空间根本释放不了。
+    """
     media = _get_owned_media(db, media_id, user)
-    db.delete(media)
+
+    running = db.scalar(
+        select(DetectTask.id).where(
+            DetectTask.media_id == media.id,
+            DetectTask.status.in_([TaskStatus.pending, TaskStatus.running]),
+        ).limit(1)
+    )
+    if running is not None:
+        raise ApiError(
+            "TASK_RUNNING_CANNOT_DELETE",
+            "该媒体还有任务在执行，等结束再删（否则会边写边删）",
+            409,
+        )
+
+    task_ids = list(
+        db.scalars(select(DetectTask.id).where(DetectTask.media_id == media.id)).all()
+    )
+    stored = media.stored_path
+    ir_stored = media.ir_stored_path
+
+    db.execute(delete(Media).where(Media.id == media.id))
     db.commit()
+
+    for tid in task_ids:
+        purge_task_files(tid)
+    purge_media_files(media.id, stored, ir_stored)
     return Response(status_code=204)
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import cv2
@@ -55,6 +56,33 @@ def check(cond: bool, msg: str) -> None:
     if not cond:
         raise Fail(msg)
     print(f"  [ok] {msg}")
+
+
+def wait_task(
+    client: httpx.Client,
+    hdr: dict,
+    task_id: int,
+    timeout: float = 180.0,
+    interval: float = 0.4,
+) -> dict:
+    """轮询到任务终态。
+
+    方案 A 把检测改成了异步：POST 只返回 pending，必须再查一次才是结果。
+    这里保留轮询而不是用 WebSocket，是因为自测脚本要能在**任意**环境里跑
+    （WS 需要额外依赖，还会受代理干扰）。WS 的正确性由前端联调和
+    `app/scripts/ws_smoke.py` 覆盖。
+    """
+    deadline = time.time() + timeout
+    task: dict = {}
+    while time.time() < deadline:
+        r = client.get(f"/api/detect-tasks/{task_id}", headers=hdr)
+        if r.status_code != 200:
+            raise Fail(f"查询任务 {task_id} 失败：{r.status_code} {r.text[:120]}")
+        task = r.json()
+        if task["status"] in ("succeeded", "failed", "timeout"):
+            return task
+        time.sleep(interval)
+    raise Fail(f"任务 {task_id} 在 {timeout:.0f}s 内未结束（最后状态 {task.get('status')}）")
 
 
 def main() -> int:
@@ -137,18 +165,23 @@ def main() -> int:
         print("\n[5] 自适应选模态（亮场景应选 rgb）")
         r = client.post("/api/detect-tasks", headers=hdr(),
                         json={"media_id": bright["id"], "requested_mode": "auto"})
-        check(r.status_code == 201, f"检测返回 201（实际 {r.status_code} {r.text[:160]}）")
-        t_bright = r.json()
+        check(r.status_code == 202, f"检测返回 202（实际 {r.status_code} {r.text[:160]}）")
+        t_bright_id = r.json()["id"]
+        check(r.json()["status"] == "pending", "POST 立即返回 pending（异步执行）")
+        t_bright = wait_task(client, hdr(), t_bright_id)
         check(t_bright["status"] == "succeeded", "任务成功")
         check(t_bright["actual_mode"] == "rgb",
               f"选了 rgb（实际 {t_bright['actual_mode']}，理由：{t_bright['decision_reason']}）")
         check(bool(t_bright["decision_reason"]), f"记录选择原因：{t_bright['decision_reason']}")
+        check(t_bright["frames_processed"] > 0, f"处理了 {t_bright['frames_processed']} 帧")
 
         # ---------------- 6. 自适应选择：暗 → ir ----------------
         print("\n[6] 自适应选模态（暗场景应选 ir）")
         r = client.post("/api/detect-tasks", headers=hdr(),
                         json={"media_id": dark["id"], "requested_mode": "auto"})
-        t_dark = r.json()
+        t_dark_id = r.json()["id"]
+        t_dark = wait_task(client, hdr(), t_dark_id)
+        check(t_dark["status"] == "succeeded", "任务成功")
         check(t_dark["actual_mode"] == "ir",
               f"选了 ir（实际 {t_dark['actual_mode']}，理由：{t_dark['decision_reason']}）")
         check(t_dark["ref_modality"] == "ir" or t_dark["ref_modality"] == "rgb",
@@ -182,7 +215,8 @@ def main() -> int:
         print("\n[9] 带区域重跑检测，应产生侵入与告警")
         r = client.post("/api/detect-tasks", headers=hdr(),
                         json={"media_id": bright["id"], "requested_mode": "rgb"})
-        t2 = r.json()
+        t2_id = r.json()["id"]
+        t2 = wait_task(client, hdr(), t2_id)
         check(t2["status"] == "succeeded", "任务成功")
 
         frames = client.get(f"/api/detect-tasks/{t2['id']}/frames", headers=hdr()).json()

@@ -33,6 +33,15 @@ class MediaBrief(BaseModel):
     duration_ms: int | None = None
     frame_stride: int = 1
     has_ir: bool = False
+    # 任务管理（删除/清理）要用：让前端能显示这条任务占用了多少磁盘
+    size_bytes: int | None = None
+
+
+class TaskBulkDelete(BaseModel):
+    """批量删除。`delete_media=True` 时连同媒体文件一起清掉（不可恢复）。"""
+
+    ids: list[int] = Field(min_length=1, max_length=200)
+    delete_media: bool = False
 
 
 class TaskOut(BaseModel):
