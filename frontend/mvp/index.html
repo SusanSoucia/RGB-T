@@ -522,27 +522,157 @@ $('btnDetect').onclick = async () => {
   if (!S.media) return;
   $('btnDetect').disabled = true;
   try {
-    log('检测中…（同步执行，帧数受 max_process_frames 限制）');
+    S.autoFollow = true;          // 新一轮检测：默认跟随最新帧
+    S.liveFrames = [];
+    S.taskTotal = null;
+    log('提交检测任务…（后台执行，结果会实时推送）');
     const t = await api('/detect-tasks', {
       method: 'POST',
       body: { media_id: S.media.id, requested_mode: $('mode').value },
     });
     S.task = t;
-    $('taskInfo').innerHTML = `
-      <div>状态</div><div>${tag(t.status)}</div>
-      <div>请求模式</div><div><code>${t.requested_mode}</code></div>
-      <div>实际模式</div><div><code>${t.actual_mode || '-'}</code></div>
-      <div>选择原因</div><div>${t.decision_reason || '-'}</div>
-      <div>处理帧数</div><div>${t.frames_processed}</div>
-      <div>端到端</div><div>${t.elapsed_ms != null ? t.elapsed_ms + ' ms' : '-'}</div>
-      <div>推理累计</div><div>${t.inference_ms_total != null ? t.inference_ms_total + ' ms' : '-'}</div>`;
-    log(`任务 #${t.id} ${t.status} actual=${t.actual_mode}`);
-    await loadFrames();
-    await refreshAlerts();
+    updateTaskInfo(t);
+    log(`任务 #${t.id} 已入队（${t.status}）`);
+    await watchTask(t.id);
   } catch (e) {
     log('检测失败：' + e.message + (e.code ? ` (${e.code})` : ''));
   } finally { $('btnDetect').disabled = false; }
 };
+
+function updateTaskInfo(t) {
+  $('taskInfo').innerHTML = `
+    <div>状态</div><div>${tag(t.status)}</div>
+    <div>请求模式</div><div><code>${t.requested_mode}</code></div>
+    <div>实际模式</div><div><code>${t.actual_mode || '-'}</code></div>
+    <div>选择原因</div><div>${t.decision_reason || '-'}</div>
+    <div>处理帧数</div><div id="taskFrames">${t.frames_processed ?? 0}${S.taskTotal ? ' / 约 ' + S.taskTotal : ''}</div>
+    <div>端到端</div><div>${t.elapsed_ms != null ? t.elapsed_ms + ' ms' : '-'}</div>
+    <div>推理累计</div><div>${t.inference_ms_total != null ? t.inference_ms_total + ' ms' : '-'}</div>`;
+}
+
+// WebSocket 实时看任务；连不上就自动降级为轮询（企业代理常拦 WS）
+async function watchTask(taskId) {
+  const first = await api(`/detect-tasks/${taskId}`);
+  updateTaskInfo(first);
+  if (['succeeded', 'failed', 'timeout'].includes(first.status)) {
+    await afterTask(first);
+    return;
+  }
+
+  let ws = null;
+  let finished = false;
+  let fellBack = false;
+  const fallback = () => {
+    if (finished || fellBack) return;
+    fellBack = true;
+    log('WebSocket 不可用，降级为轮询');
+    pollTask(taskId);
+  };
+
+  try {
+    ws = new WebSocket(taskWsUrl(taskId));
+    ws.onmessage = async (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.type === 'ping' || m.type === 'progress') return;
+
+      if (m.type === 'started') {
+        S.taskTotal = m.total ?? null;
+        log(`开始处理：模式=${m.mode}，约 ${m.total ?? '?'} 帧（${m.reason}）`);
+      } else if (m.type === 'frame') {
+        onLiveFrame(m);
+      } else if (m.type === 'done') {
+        finished = true;
+        try { ws.close(); } catch { }
+        const t = await api(`/detect-tasks/${taskId}`);
+        log(`任务完成：${t.frames_processed} 帧，${t.elapsed_ms} ms`);
+        await afterTask(t);
+      } else if (m.type === 'error') {
+        finished = true;
+        try { ws.close(); } catch { }
+        log('检测失败：' + (m.message || m.code));
+        await afterTask(await api(`/detect-tasks/${taskId}`));
+      }
+    };
+    ws.onerror = fallback;
+    ws.onclose = () => { if (!finished) fallback(); };
+  } catch (e) {
+    fallback();
+  }
+}
+
+function taskWsUrl(taskId) {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/ws/tasks/${taskId}?token=${encodeURIComponent(S.token)}`;
+}
+
+// 每来一帧：更新进度、往表格追加一行、并把画面切到这一帧（用户没手动选帧时）
+function onLiveFrame(m) {
+  S.liveFrames = S.liveFrames || [];
+  S.liveFrames.push({
+    frame_index: m.frame_index,
+    frame_ts_ms: m.ts_ms,
+    target_count: (m.boxes || []).length,
+    intrusion_count: (m.region_ids || []).length,
+    max_score: (m.boxes || []).reduce((a, b) => Math.max(a, b.score), 0) || null,
+  });
+  S.taskTotal = m.total ?? S.taskTotal;
+  const tf = $('taskFrames');
+  if (tf) tf.textContent = `${m.processed}${m.total ? ' / 约 ' + m.total : ''}`;
+
+  renderLiveRows();
+  if (S.autoFollow !== false && m.has_image) {
+    S.boxes = m.boxes || [];
+    S.frameIndex = m.frame_index;
+    loadImage(`/media/${S.media.id}/frames/${m.frame_index}`).then(render);
+    $('stageHint').textContent =
+      `实时帧 ${m.frame_index} · 检出 ${S.boxes.length} 个目标 · 已处理 ${m.processed} 帧`;
+  } else {
+    $('stageHint').textContent =
+      `正在处理 ${m.processed}${m.total ? '/' + m.total : ''} 帧（已暂停跟随，点表格最后一行可回到实时画面）`;
+  }
+}
+
+function renderLiveRows() {
+  const body = $('framesBody');
+  body.innerHTML = '';
+  const rows = S.liveFrames.slice(-200);
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="5" class="muted">等待第一帧…</td></tr>';
+  }
+  for (const f of rows) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${f.frame_index}</td><td>${f.frame_ts_ms ?? '-'}</td>
+      <td>${f.target_count}</td><td>${f.intrusion_count ? '<b style="color:#dc2626">' + f.intrusion_count + '</b>' : 0}</td>
+      <td>${f.max_score != null ? f.max_score.toFixed(3) : '-'}</td>`;
+    tr.onclick = () => showFrame(f.frame_index);
+    body.appendChild(tr);
+  }
+  $('cardFrames').style.display = '';
+}
+
+async function pollTask(taskId) {
+  const timer = setInterval(async () => {
+    try {
+      const t = await api(`/detect-tasks/${taskId}`);
+      updateTaskInfo(t);
+      if (['succeeded', 'failed', 'timeout'].includes(t.status)) {
+        clearInterval(timer);
+        await afterTask(t);
+      }
+    } catch (e) {
+      clearInterval(timer);
+      log('轮询失败：' + e.message);
+    }
+  }, 1000);
+}
+
+async function afterTask(t) {
+  S.task = t;
+  updateTaskInfo(t);
+  await loadFrames();
+  await refreshAlerts();
+}
 
 function tag(s) {
   const map = { succeeded: 'ok', running: 'warn', pending: 'warn', failed: 'err', timeout: 'err' };
@@ -571,6 +701,8 @@ async function loadFrames() {
 
 async function showFrame(frameIndex) {
   if (!S.task || !S.media) return;
+  // 用户主动选帧 → 停止"自动跟随最新帧"，否则画面会被实时流抢走
+  S.autoFollow = false;
   S.frameIndex = frameIndex;
   S.boxes = await api(`/detect-tasks/${S.task.id}/detections?frame_index=${frameIndex}`);
   [...$('framesBody').children].forEach(tr => {

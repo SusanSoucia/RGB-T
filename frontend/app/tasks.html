@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- 业务界面 1：检测任务列表 -->
+  <!-- 业务界面 1：检测任务列表（查询 / 删除） -->
   <div id="topbar"></div>
   <main class="view">
     <div class="toolbar">
@@ -15,16 +15,51 @@
       <span class="spacer"></span>
       <a class="btn sm primary" href="upload.html">＋ 上传素材</a>
       <button class="btn sm" id="refreshTasks">刷新</button>
+      <button class="btn sm danger" id="bulkDelete" disabled>删除选中</button>
     </div>
+
+    <div class="card filters">
+      <label>状态
+        <select id="fStatus">
+          <option value="">全部</option>
+          <option value="pending">排队中</option>
+          <option value="running">执行中</option>
+          <option value="succeeded">成功</option>
+          <option value="failed">失败</option>
+          <option value="timeout">超时</option>
+        </select>
+      </label>
+      <label>模式
+        <select id="fMode">
+          <option value="">全部</option>
+          <option value="auto">自动</option>
+          <option value="rgb">可见光</option>
+          <option value="ir">热红外</option>
+          <option value="fusion">双模态</option>
+        </select>
+      </label>
+      <label>媒体关键字
+        <input id="fQ" type="text" placeholder="文件名包含…" maxlength="100" />
+      </label>
+      <label>创建时间
+        <input id="fFrom" type="date" /> ~ <input id="fTo" type="date" />
+      </label>
+      <button class="btn sm primary" id="btnSearch">查询</button>
+      <button class="btn sm" id="btnReset">重置</button>
+    </div>
+
     <div class="card" style="padding:0">
       <div id="tasksBox"><div class="empty">加载中…</div></div>
     </div>
-    <p class="page-tip">双击任意一行查看该任务的检测详情。</p>
+    <p class="page-tip">
+      双击任意一行查看检测详情；勾选或右键可批量删除。<br />
+      删除会同时清理媒体文件（原始视频 + 抽帧图）与检测结果；同一媒体若还有其它任务，则保留视频。
+    </p>
   </main>
 
   <div id="toast" class="toast"></div>
-  <script src="config.js"></script>
-  <script src="common.js"></script>
-  <script src="pages/tasks.js"></script>
+  <script src="config.js?v=20261207e"></script>
+  <script src="common.js?v=20261207e"></script>
+  <script src="pages/tasks.js?v=20261207e"></script>
 </body>
 </html>
