@@ -164,7 +164,8 @@ services:
       - "${WEB_PORT:-5173}:5173"
     volumes:
       - ./frontend/app:/site:ro
-    command: ["python", "-m", "http.server", "5173", "--bind", "0.0.0.0", "--directory", "/site"]
+    # 用自定义静态服务器：统一加 Cache-Control: no-store，避免浏览器拿旧 HTML/JS
+    command: ["python", "/site/serve.py", "5173", "/site"]
 
 volumes:
   pgdata:
