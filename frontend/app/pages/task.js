@@ -417,6 +417,13 @@
     // ---- 自动播放 ----
     // 浏览器策略：静音才允许自动播放（本项目的视频没有音轨，静音无感）
     vid.muted = true;
+    if (LIVE.running && LIVE.frontierMs <= 0) {
+      // 一帧都还没处理完：先别播，否则会把未处理的片段播出去（虽然马上会被暂停）
+      LIVE.waiting = true;
+      refreshLiveBadge();
+      vid.pause();
+      return;
+    }
     const p = vid.play();
     if (p && p.catch) {
       p.catch(() => {
@@ -436,6 +443,24 @@
   vid.addEventListener('ended', syncPlayBtn);
   vid.addEventListener('seeked', updateOverlay);
 
+  // 播放守卫：用 requestAnimationFrame 检查"已处理边界"。
+  // 不能只靠 timeupdate——它只有 ~4Hz，25fps 下一次能多播 5–6 帧，
+  // 那几帧是没处理过的，画面会先出现"没有框的目标"。
+  let guardRaf = 0;
+  function guardTick() {
+    checkFrontier();
+    guardRaf = requestAnimationFrame(guardTick);
+  }
+  function startGuard() {
+    if (!guardRaf) guardRaf = requestAnimationFrame(guardTick);
+  }
+  function stopGuard() {
+    if (guardRaf) { cancelAnimationFrame(guardRaf); guardRaf = 0; }
+  }
+  vid.addEventListener('play', startGuard);
+  vid.addEventListener('pause', stopGuard);
+  vid.addEventListener('ended', stopGuard);
+
   btnPlay.onclick = () => {
     if (vid.ended) { vid.currentTime = 0; vid.play().catch(() => {}); return; }
     if (vid.paused) vid.play().catch(() => toast('无法播放', true));
@@ -449,7 +474,8 @@
   };
   $('#btnNextFrame').onclick = () => {
     vid.pause();
-    vid.currentTime = Math.min(vid.duration || 1e9, vid.currentTime + step);
+    // 同样不能越过已处理边界，否则会停在一张"还没有框"的帧上
+    vid.currentTime = clampToFrontier(vid.currentTime * 1000 + step * 1000) / 1000;
   };
 
   // 进度条：点击/拖动跳看（手动跳转会停止"跟随处理进度"）
@@ -521,6 +547,11 @@
     if (vid.currentTime * 1000 >= LIVE.frontierMs - 30 && !LIVE.waiting) {
       LIVE.waiting = true;
       vid.pause();
+      // 播放头可能刚好越过边界（rAF 也有 <1 帧的粒度），回退到最后一张已处理帧，
+      // 否则暂停画面里会有一个"没有框"的目标，看起来像漏检
+      if (LIVE.frontierMs > 0 && vid.currentTime * 1000 > LIVE.frontierMs) {
+        vid.currentTime = LIVE.frontierMs / 1000;
+      }
       refreshLiveBadge();
     }
   }
