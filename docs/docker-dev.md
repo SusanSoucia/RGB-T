@@ -594,6 +594,36 @@ docker compose build api --build-arg TORCH_INDEX=cu126
 docker compose build api
 ```
 
+### 版本口径（必须对齐）
+
+推理镜像和训练镜像的依赖版本要成对维护，否则"训练出来的指标"和"线上推理"不可比。
+
+| 组件 | 推理镜像 `uav-alert-api:dev` | 训练镜像 `uav-alert-ml:dev` |
+|---|---|---|
+| ultralytics | **8.4.216**（`docker/backend.Dockerfile`） | **8.4.216**（`ml/requirements.txt`） |
+| torch | **2.14.1**（build arg `TORCH_VERSION`） | 2.5.1（基础镜像 `pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime`） |
+| torchvision | **0.29.1**（build arg `TORCHVISION_VERSION`） | 基础镜像自带（与 2.5.1 配套） |
+| CUDA wheel | cu126（`TORCH_INDEX=cu126`）｜CPU 版为 cpu 索引 | cu124 |
+
+约定：
+
+- 推理镜像的 torch / torchvision **已 pin**，升级时这两个**一起改**，并同步 `ultralytics`；
+- 训练镜像的 torch 由基础镜像提供，换版本等于换基础镜像；**目前允许两套 torch 不同，但 `ultralytics` 必须都是 8.4.216**；
+- `ultralytics 8.4.x` 起 `half=` 已弃用，代码统一用 `quantize=16`（见 `ml/infer.py`），否则每次 predict 都会打弃用警告。
+
+核对命令：
+
+```bash
+# 推理镜像
+docker compose exec -T api python -c "import ultralytics, torch; print(ultralytics.__version__, torch.__version__)"
+
+# 训练镜像（需要 --profile ml 起过）
+docker compose --profile ml run --rm ml python -c "import ultralytics, torch; print(ultralytics.__version__, torch.__version__)"
+```
+
+> 改了 pin 之后必须重建镜像才会生效；当前运行中的镜像已经是 2.14.1 / 0.29.1 / 8.4.216，
+> pin 只是把这个"隐性状态"固化成可复现的配置。
+
 `docker-compose.yml` 的 api 服务已经声明了 GPU 设备：
 
 ```yaml

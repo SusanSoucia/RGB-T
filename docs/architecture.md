@@ -122,10 +122,12 @@ IR_WEIGHTS:  /app/ml/weights/ir_best.pt
 `services/detector.py` 会改用 `ml/infer.UAVDetector` 加载权重。
 接口、表结构、前端一行都不用改——这正是把推理隔离成一层的目的。
 
-> ⚠️ 真模型需要 torch，而当前 api 镜像是精简的（没有 torch）。
-> 两种做法：
-> - **推荐**：把推理拆成独立服务（用 `ml` 镜像），api 通过 HTTP 调用；
-> - 或者把 api 镜像换成 CUDA 底座（体积会到 ~7GB，但 docker-compose 里已留好 `ml` 服务）。
+> ⚠️ 版本口径（2026-12 更新）：`docker/backend.Dockerfile` 的 base 阶段**已经装 torch + ultralytics**
+> （CPU 默认 / GPU 用 `--build-arg TORCH_INDEX=cu126`），版本 pin 为
+> `torch 2.14.1 / torchvision 0.29.1 / ultralytics 8.4.216`，所以 `DETECTOR_BACKEND=ultralytics`
+> 可以直接在 api 镜像里跑，不需要另起推理服务。
+> 训练镜像 `ml` 的 torch 来自基础镜像（2.5.1 + cu124），ultralytics 同为 8.4.216；
+> 两套 torch 允许不同，但 ultralytics 必须一致。详见 `docs/docker-dev.md` 的"版本口径"。
 
 ---
 
