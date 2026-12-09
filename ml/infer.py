@@ -102,14 +102,19 @@ class UAVDetector:
             Box 列表，坐标已归一化并裁剪到 [0,1]。
         """
         t0 = time.perf_counter()
+        # ultralytics 8.4.x 起 `half` 已弃用（每次 predict 都会打 deprecation 警告），
+        # 统一迁移到 `quantize`：16 = FP16，其余情况留空 = FP32。
+        predict_kwargs = {}
+        if self.half:
+            predict_kwargs["quantize"] = 16
         results = self.model.predict(
             source=image_bgr,
             imgsz=self.imgsz,
             conf=self.conf,
             iou=self.iou,
             device=self.device,
-            half=self.half,
             verbose=False,
+            **predict_kwargs,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
 
