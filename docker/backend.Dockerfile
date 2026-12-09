@@ -52,8 +52,11 @@ RUN pip install --upgrade pip && pip install -r /tmp/requirements.txt
 #   CPU（默认，镜像约 1.3GB）:  docker compose build api
 #   GPU（镜像约 3.3GB）      :  docker compose build api --build-arg TORCH_INDEX=cu126
 #
-# torch 和 torchvision 必须**成对编译**，所以这里故意不分别 pin 版本，
-# 交给 pip 解析出互相兼容的一对；只 pin ultralytics（与训练时一致 8.4.216）。
+# torch / torchvision 现在**也要 pin**：这对包是成对发布的，不 pin 时
+# 同一份 Dockerfile 在不同日期构建会拿到不同版本，数值精度和速度都会漂。
+# 当前口径（2026-12，已验证 cu126 与 cpu 索引都有这两个版本）：
+#   torch 2.14.1 / torchvision 0.29.1
+# 升级时**两个一起改**，并同步 ultralytics（与训练镜像一致 8.4.216）。
 #
 # GPU 版体积大是因为 CUDA 运行时全打包在 torch 的 wheel 里（约 2.6GB），
 # **不需要**在镜像里再装 CUDA toolkit —— 驱动由宿主机透传。
@@ -64,8 +67,10 @@ RUN pip install --upgrade pip && pip install -r /tmp/requirements.txt
 # 超时给到 180 秒、重试 15 次：实测国内直连 files.pythonhosted.org
 # 偶尔 15 秒读超时，把 2.6GB 下完却卡在一个小包的元数据上（踩过）。
 ARG TORCH_INDEX=cpu
+ARG TORCH_VERSION=2.14.1
+ARG TORCHVISION_VERSION=0.29.1
 RUN pip install --no-cache-dir --timeout 180 --retries 15 \
-        torch torchvision \
+        torch==${TORCH_VERSION} torchvision==${TORCHVISION_VERSION} \
         --index-url https://download.pytorch.org/whl/${TORCH_INDEX}
 
 # ultralytics 走默认 PyPI。

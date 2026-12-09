@@ -16,7 +16,9 @@ numpy==1.26.4
 opencv-python==4.10.0.84
 opencv-python-headless==4.10.0.84
 
-ultralytics==8.3.40
+# 与推理镜像（docker/backend.Dockerfile）保持一致，避免"训练用 8.3.40、推理用 8.4.216"
+# 导致结果不可比。升级时两处一起改。
+ultralytics==8.4.216
 albumentations==1.4.21
 pyyaml==6.0.2
 tqdm==4.66.5
