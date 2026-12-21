@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import itertools
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,7 +48,9 @@ from app.models import (
     TaskStatus,
 )
 from app.models.enums import DetectionMode, RequestMode
-from app.services.detector import Box, get_detector, merge_boxes
+from app.services.detector import Box, get_detector
+from app.services.fusion import FusionConfig, fuse_boxes
+from app.services.tracker import SimpleTracker
 from app.services.events import bus
 from app.services.frames import expected_samples, iter_frame_pairs, save_frame_image
 from app.services.imaging import ImageStats
@@ -184,17 +187,33 @@ def _fail(db: Session, task_id: int, message: str, code: str, t0: float) -> None
     })
 
 
-def run_task(db: Session, task_id: int) -> None:
+def run_task(
+    db: Session,
+    task_id: int,
+    *,
+    cancel_event=None,
+    timeout_s: float = 0.0,
+) -> None:
     """执行一条检测任务（后台线程入口）。
 
     失败不会抛给调用方（runner 会兜底），但会把状态、错误信息和事件都写好，
     前端据此能拿到明确的失败原因。
+    ``cancel_event`` / ``timeout_s`` 提供协作式停止：每帧开始前检查，
+    命中后保留已处理结果并把任务标记为 cancelled / timeout。
     """
     task = db.get(DetectTask, task_id)
     if task is None:  # pragma: no cover - 任务被删除
         return
 
     t0 = time.perf_counter()
+
+    def should_stop() -> str | None:
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancelled"
+        if timeout_s and (time.perf_counter() - t0) >= timeout_s:
+            return "timeout"
+        return None
+
     task.status = TaskStatus.running
     task.started_at = _now()
     db.flush()
@@ -209,14 +228,21 @@ def run_task(db: Session, task_id: int) -> None:
         return
 
     try:
-        _execute(db, task, media, t0)
+        _execute(db, task, media, t0, should_stop=should_stop)
     except ApiError as exc:
         _fail(db, task_id, exc.message, exc.code, t0)
     except Exception as exc:  # noqa: BLE001
         _fail(db, task_id, f"{type(exc).__name__}: {exc}", "INFERENCE_FAILED", t0)
 
 
-def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
+def _execute(
+    db: Session,
+    task: DetectTask,
+    media: Media,
+    t0: float,
+    *,
+    should_stop: Callable[[], str | None] | None = None,
+) -> None:
     rgb_path = _abs(media.stored_path)
     ir_path = _abs(media.ir_stored_path) if media.has_ir else None
     has_rgb = rgb_path is not None and rgb_path.exists()
@@ -280,35 +306,60 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
     processed = 0
     ref_modality = task.ref_modality
     alert_cache: dict[int, tuple[Alert, float, float]] = {}
+    tracker = SimpleTracker() if settings.tracking_enabled else None
+    fusion_cfg = FusionConfig(
+        min_iou=settings.fusion_min_iou,
+        max_dist=settings.fusion_max_dist,
+        max_size_ratio=settings.fusion_max_size_ratio,
+        dist_weight=settings.fusion_dist_weight,
+        score_mode=settings.fusion_score_mode,
+        geometry=settings.fusion_geometry,
+        boost=settings.fusion_boost,
+        post_nms=settings.fusion_post_nms,
+        output_conf=settings.default_confidence,
+    )
     flush_every = max(1, settings.db_flush_every)
     commit_every = max(1, settings.db_commit_every)
 
+    stop_reason: str | None = None
     for fp in itertools.chain([first], frames_iter):
-        # ---------- 检测 ----------
+        # 协作式取消/超时：每帧开始前检查，保留已处理结果，不再启动新帧。
+        if should_stop is not None:
+            stop_reason = should_stop()
+            if stop_reason:
+                break
+        # ---------- 检测：全图检测（ROI 已排除）----------
         t_inf = time.perf_counter()
         boxes: list[Box] = []
         if mode == DetectionMode.rgb:
             if fp.rgb is not None:
                 boxes = det_rgb.detect(fp.rgb, "rgb", fp.frame_index)
+            boxes = [b for b in boxes if b.score >= settings.default_confidence]
         elif mode == DetectionMode.ir:
             if fp.ir is not None and det_ir is not None:
                 boxes = det_ir.detect(fp.ir, "ir", fp.frame_index)
-        else:  # fusion：两路各测一遍，再按 IoU 合并（结果级融合）
+            boxes = [b for b in boxes if b.score >= settings.default_confidence]
+        else:  # fusion：两路各测一遍，再做弱对齐感知的结果级融合
             b_rgb = det_rgb.detect(fp.rgb, "rgb", fp.frame_index) if fp.rgb is not None else []
             b_ir = (
                 det_ir.detect(fp.ir, "ir", fp.frame_index)
                 if (fp.ir is not None and det_ir is not None)
                 else []
             )
-            boxes = merge_boxes(b_rgb, b_ir)
+            boxes = fuse_boxes(b_rgb, b_ir, fusion_cfg)
+
         infer_ms = int((time.perf_counter() - t_inf) * 1000)
         inference_ms_total += infer_ms
 
-        # ---------- 落图（前端要按帧取图叠加框）----------
+        # 轨迹关联/预测：只给框打标记，不改变检测结果本身。
+        # 默认关闭；关闭时 boxes 完全保持原样。
+        if tracker is not None:
+            boxes = tracker.update(boxes, fp.ts_ms, fp.frame_index)
+
+        # ---------- 参考图（仅告警快照/图片任务需要落盘）----------
         ref_img = fp.ir if mode == DetectionMode.ir else fp.rgb
         if ref_img is None:
             ref_img = fp.rgb if fp.rgb is not None else fp.ir
-        snapshot_rel = save_frame_image(media.id, fp.frame_index, ref_img)
 
         # ---------- 落框 ----------
         det_rows: list[Detection] = []
@@ -321,6 +372,9 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
                 score=b.score,
                 x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2,
                 ref_modality=ref_modality,
+                track_id=b.track_id,
+                track_state=b.track_state,
+                alert_allowed=b.alert_allowed,
             )
             db.add(row)
             det_rows.append(row)
@@ -329,6 +383,9 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
         hits: dict[int, tuple[Region, Box, Detection]] = {}
         if regions:
             for b, row in zip(boxes, det_rows):
+                # 只有 confirmed 轨迹才允许进入告警；单帧 tentative / 静止热斑直接跳过。
+                if not b.alert_allowed:
+                    continue
                 cx, cy = b.center
                 for r in regions:
                     if region_contains(
@@ -339,6 +396,12 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
                         if key not in hits or b.score > hits[key][1].score:
                             hits[key] = (r, b, row)
                         break
+
+        # 视频播放使用 <video>，不需要逐帧 JPEG；只为告警帧（或图片任务 / 显式配置）
+        # 保存快照。此前每帧 imwrite 约 11ms，是非推理开销里最大的一项。
+        snapshot_rel = None
+        if (not is_video) or hits or settings.save_all_frames:
+            snapshot_rel = save_frame_image(media.id, fp.frame_index, ref_img)
 
         # 告警要引用 detection.id，但**只有新建告警**才需要；归并路径完全在内存里完成，
         # 所以绝大多数帧不再产生 flush，批量提交才真正生效。
@@ -395,9 +458,15 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
                 {
                     "x1": b.x1, "y1": b.y1, "x2": b.x2, "y2": b.y2,
                     "score": b.score, "class_name": b.class_name,
+                    "source_modality": b.source_modality,
+                    "track_id": b.track_id,
+                    "track_state": b.track_state,
+                    "track_score": b.track_score,
+                    "alert_allowed": b.alert_allowed,
                 }
                 for b in boxes
             ],
+            "tracks": tracker.snapshot() if tracker is not None else [],
         })
 
     # ---------- 回填任务 ----------
@@ -410,12 +479,19 @@ def _execute(db: Session, task: DetectTask, media: Media, t0: float) -> None:
     task.confidence_threshold = settings.default_confidence
     task.iou_threshold = settings.default_iou
     task.imgsz = settings.default_imgsz
-    task.status = TaskStatus.succeeded
-    task.error_message = None
+    if stop_reason == "cancelled":
+        task.status = TaskStatus.cancelled
+        task.error_message = "用户取消"
+    elif stop_reason == "timeout":
+        task.status = TaskStatus.timeout
+        task.error_message = f"任务超过墙钟时间上限（{settings.task_timeout_s:.1f}s）"
+    else:
+        task.status = TaskStatus.succeeded
+        task.error_message = None
     db.commit()
 
     _publish(task.id, {
-        "type": "done", "task_id": task.id, "status": TaskStatus.succeeded.value,
+        "type": "done", "task_id": task.id, "status": task.status.value,
         "frames": processed, "elapsed_ms": task.elapsed_ms,
         "inference_ms_total": inference_ms_total,
     })

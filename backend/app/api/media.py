@@ -103,8 +103,8 @@ async def upload_media(
         fps=probe.fps if is_video else None,
         duration_ms=probe.duration_ms if is_video else None,
         total_frames=probe.total_frames if is_video else 1,
-        # 视频按 5 帧抽 1 帧；图片无所谓
-        frame_stride=5 if is_video else 1,
+        # 视频默认逐帧处理；图片无所谓
+        frame_stride=1 if is_video else 1,
         status=MediaStatus.ready if probe.width else MediaStatus.failed,
         error_message=None if probe.width else "无法解析媒体（可能是损坏或编码不支持）",
     )

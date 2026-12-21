@@ -53,8 +53,14 @@ services:
       # stub = 假框（模型没训好时用）；ultralytics = 加载 ml/weights 下的真实权重
       DETECTOR_BACKEND: ${DETECTOR_BACKEND:-stub}
       # 每个任务最多处理多少帧（会均匀铺满整段视频，不是只处理开头）。
-      # 方案 A 已改成异步执行，不再受 60s 反向代理超时限制，可以按需要上调。
-      MAX_PROCESS_FRAMES: ${MAX_PROCESS_FRAMES:-100}
+      # 0 / 负数 = 不限制；当前按 frame_stride=1 逐帧处理完整视频。
+      MAX_PROCESS_FRAMES: ${MAX_PROCESS_FRAMES:-0}
+      # 单任务墙钟超时（秒）；0 = 不限制。到点标记 timeout 并保留已处理结果。
+      TASK_TIMEOUT_S: ${TASK_TIMEOUT_S:-0}
+      # 视频默认只落告警快照（视频播放直接用 <video>）；true 恢复逐帧 JPEG。
+      SAVE_ALL_FRAMES: ${SAVE_ALL_FRAMES:-false}
+      # 双模态融合候选阈值（输出仍按 DEFAULT_CONFIDENCE=.25）
+      FUSION_CANDIDATE_CONFIDENCE: ${FUSION_CANDIDATE_CONFIDENCE:-0.01}
       # ---- 方案 A：后台执行参数 ----
       # 后台检测线程数。**必须是 1**：ultralytics 的 predict 非线程安全，
       # 单卡也只够一个进程用；要并发请走多进程 + 队列（方案 C）。
@@ -74,6 +80,15 @@ services:
       # 每个模态的推理分辨率必须和训练时一致：热红外 640、可见光 960
       IR_IMGSZ: ${IR_IMGSZ:-640}
       RGB_IMGSZ: ${RGB_IMGSZ:-960}
+      # 运动轨迹/门控（当前显式开启；逐帧时 min_motion 需要高于热斑抖动）
+      TRACKING_ENABLED: ${TRACKING_ENABLED:-true}
+      TRACK_CONFIRM_HITS: ${TRACK_CONFIRM_HITS:-3}
+      TRACK_MAX_MISSES: ${TRACK_MAX_MISSES:-3}
+      TRACK_GATE_MIN: ${TRACK_GATE_MIN:-0.02}
+      TRACK_MIN_MOTION: ${TRACK_MIN_MOTION:-0.08}
+      TRACK_HIGH_SCORE_CONFIRM: ${TRACK_HIGH_SCORE_CONFIRM:-0.65}
+      TRACK_TENTATIVE_SCORE_SCALE: ${TRACK_TENTATIVE_SCORE_SCALE:-0.5}
+      TRACK_STATIC_SCORE_SCALE: ${TRACK_STATIC_SCORE_SCALE:-0.3}
       # 推理设备："0"=GPU；"cpu"=纯 CPU。半精度只有 GPU 能用。
       DETECT_DEVICE: ${DETECT_DEVICE:-0}
       DETECT_HALF: ${DETECT_HALF:-true}

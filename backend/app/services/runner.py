@@ -33,6 +33,7 @@ _pool_lock = threading.Lock()
 # 正在跑（或已提交）的任务 id。启动恢复和手动重试可能对同一任务重复 submit，
 # 没有这个集合的话同一条任务会被执行两次（第二次会撞 frame_results 唯一约束）。
 _active: set[int] = set()
+_cancel_events: dict[int, threading.Event] = {}
 _active_lock = threading.Lock()
 
 
@@ -49,27 +50,45 @@ def _get_pool() -> ThreadPoolExecutor:
 
 def submit(task_id: int) -> bool:
     """把任务提交到后台线程，立刻返回。已在执行/已提交的返回 False。"""
+    event = threading.Event()
     with _active_lock:
         if task_id in _active:
             return False
         _active.add(task_id)
+        _cancel_events[task_id] = event
     try:
-        _get_pool().submit(_run, task_id)
+        _get_pool().submit(_run, task_id, event)
     except Exception:
         with _active_lock:
             _active.discard(task_id)
+            _cancel_events.pop(task_id, None)
         raise
     return True
 
 
-def _run(task_id: int) -> None:
+def cancel(task_id: int) -> bool:
+    """请求取消排队/执行中的任务；返回是否找到活动任务。"""
+    with _active_lock:
+        event = _cancel_events.get(task_id)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+
+def _run(task_id: int, cancel_event: threading.Event) -> None:
     # 延迟导入：避免 api → runner → pipeline 的循环依赖，也让导入期不碰 DB
     from app.db.session import SessionLocal
     from app.services.pipeline import run_task
 
     db = SessionLocal()
     try:
-        run_task(db, task_id)
+        run_task(
+            db,
+            task_id,
+            cancel_event=cancel_event,
+            timeout_s=float(settings.task_timeout_s),
+        )
     except Exception:  # noqa: BLE001
         # run_task 内部已经把失败写进 task.status / error_message 并发了事件，
         # 这里只兜底日志，绝不能让异常吞掉线程池的 worker。
@@ -78,6 +97,7 @@ def _run(task_id: int) -> None:
         db.close()
         with _active_lock:
             _active.discard(task_id)
+            _cancel_events.pop(task_id, None)
 
 
 def shutdown(wait: bool = False) -> None:

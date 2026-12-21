@@ -11,6 +11,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Double,
     ForeignKey,
@@ -124,6 +125,13 @@ class Detection(Base):
     y1: Mapped[float] = mapped_column(Double, nullable=False)
     x2: Mapped[float] = mapped_column(Double, nullable=False)
     y2: Mapped[float] = mapped_column(Double, nullable=False)
+
+    # ---- 轨迹门控标记（用于历史回放/前端区分 tentative/static/confirmed）----
+    track_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    track_state: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    alert_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
 
     ref_modality: Mapped[ReferenceModality] = mapped_column(
         SAEnum(ReferenceModality, name="reference_modality", native_enum=False, length=16),

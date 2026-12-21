@@ -1,0 +1,143 @@
+{
+  "modality": "ir",
+  "videos": [
+    {
+      "video": "BIRD_03897",
+      "frames": 289,
+      "drone_frames": 0,
+      "raw_recall": null,
+      "confirmed_recall": null,
+      "raw_fp_frames": 0.0,
+      "confirmed_fp_frames": 0.0,
+      "tracks": 0
+    },
+    {
+      "video": "BIRD_041100",
+      "frames": 267,
+      "drone_frames": 0,
+      "raw_recall": null,
+      "confirmed_recall": null,
+      "raw_fp_frames": 0.0,
+      "confirmed_fp_frames": 0.0,
+      "tracks": 0
+    },
+    {
+      "video": "BIRD_042101",
+      "frames": 265,
+      "drone_frames": 0,
+      "raw_recall": null,
+      "confirmed_recall": null,
+      "raw_fp_frames": 0.0,
+      "confirmed_fp_frames": 0.0,
+      "tracks": 0
+    },
+    {
+      "video": "BIRD_044103",
+      "frames": 283,
+      "drone_frames": 0,
+      "raw_recall": null,
+      "confirmed_recall": null,
+      "raw_fp_frames": 0.0,
+      "confirmed_fp_frames": 0.0,
+      "tracks": 0
+    },
+    {
+      "video": "DRONE_083193",
+      "frames": 248,
+      "drone_frames": 248,
+      "raw_recall": 0.7218,
+      "confirmed_recall": 0.7137,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    },
+    {
+      "video": "DRONE_085195",
+      "frames": 277,
+      "drone_frames": 277,
+      "raw_recall": 0.5704,
+      "confirmed_recall": 0.556,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    },
+    {
+      "video": "DRONE_086196",
+      "frames": 273,
+      "drone_frames": 273,
+      "raw_recall": 0.8755,
+      "confirmed_recall": 0.8645,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    },
+    {
+      "video": "DRONE_087197",
+      "frames": 266,
+      "drone_frames": 266,
+      "raw_recall": 0.7707,
+      "confirmed_recall": 0.7669,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    },
+    {
+      "video": "DRONE_088198",
+      "frames": 232,
+      "drone_frames": 232,
+      "raw_recall": 0.4957,
+      "confirmed_recall": 0.4871,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 0
+    },
+    {
+      "video": "DRONE_089199",
+      "frames": 198,
+      "drone_frames": 198,
+      "raw_recall": 0.0707,
+      "confirmed_recall": 0.0606,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    },
+    {
+      "video": "DRONE_094204",
+      "frames": 188,
+      "drone_frames": 188,
+      "raw_recall": 0.4202,
+      "confirmed_recall": 0.2819,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 0
+    },
+    {
+      "video": "DRONE_095205",
+      "frames": 261,
+      "drone_frames": 261,
+      "raw_recall": 0.3602,
+      "confirmed_recall": 0.3525,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 0
+    },
+    {
+      "video": "DRONE_096206",
+      "frames": 203,
+      "drone_frames": 203,
+      "raw_recall": 0.4335,
+      "confirmed_recall": 0.4286,
+      "raw_fp_frames": null,
+      "confirmed_fp_frames": null,
+      "tracks": 1
+    }
+  ],
+  "summary": {
+    "videos": 13,
+    "raw_recall_mean": 0.5243,
+    "confirmed_recall_mean": 0.5013,
+    "bird_frames": 1104,
+    "raw_fp_frames": 0,
+    "confirmed_fp_frames": 0
+  }
+}

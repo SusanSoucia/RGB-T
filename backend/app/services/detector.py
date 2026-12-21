@@ -34,6 +34,13 @@ class Box:
     y2: float
     score: float
     class_name: str = "uav"
+    # 轨迹/来源字段：默认为空，开启 tracking 后由 SimpleTracker 填充。
+    # 不落库前不会改变现有行为。
+    source_modality: str = ""
+    track_id: int | None = None
+    track_state: str = ""
+    track_score: float | None = None
+    alert_allowed: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -99,7 +106,13 @@ class StubDetector:
             x2, y2 = _clip(cx + w / 2), _clip(cy + h / 2)
             if x2 - x1 <= 1e-6 or y2 - y1 <= 1e-6:
                 continue
-            boxes.append(Box(x1=x1, y1=y1, x2=x2, y2=y2, score=round(score, 4)))
+            boxes.append(
+                Box(
+                    x1=x1, y1=y1, x2=x2, y2=y2,
+                    score=round(score, 4),
+                    source_modality=modality,
+                )
+            )
         return boxes
 
 
@@ -122,7 +135,8 @@ class UltralyticsDetector:
         self._det = UAVDetector(
             weights,
             imgsz=imgsz or settings.default_imgsz,
-            conf=settings.default_confidence,
+            # 候选阈值低于输出阈值；融合阶段会按 default_confidence 再过滤。
+            conf=min(settings.default_confidence, settings.fusion_candidate_confidence),
             iou=settings.default_iou,
             device=settings.detect_device,  # 不再写死 "0"：容器里可能是 CPU
             half=settings.detect_half,      # CPU 上必须 False
@@ -136,6 +150,7 @@ class UltralyticsDetector:
             Box(
                 x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2,
                 score=b.score, class_name=b.class_name,
+                source_modality=modality,
             )
             for b in raw
         ]

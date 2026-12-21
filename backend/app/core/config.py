@@ -44,14 +44,29 @@ class Settings(BaseSettings):
     default_iou: float = 0.45
     default_imgsz: int = 640
 
+    # ---- 双模态结果级融合 ----
+    # 检测器先以较低候选阈值出框，融合后再按 default_confidence 输出；
+    # 这样跨模态只在一路弱时也能由另一路带起来，同时不把低分框暴露给告警。
+    fusion_candidate_confidence: float = 0.01
+    fusion_min_iou: float = 0.10
+    fusion_max_dist: float = 0.60       # 中心距离 / 框对角线；容忍 AVID 弱对齐
+    fusion_max_size_ratio: float = 2.5
+    fusion_dist_weight: float = 0.5
+    fusion_score_mode: str = "or"       # or / max / avg / boost
+    fusion_geometry: str = "rgb"        # rgb / wbf；弱对齐下用 RGB 几何更稳
+    fusion_post_nms: float = 0.50
+    fusion_boost: float = 0.10
+
     # ---- 检测管线 ----
-    # 每个任务最多处理多少帧。帧会**均匀铺满整段视频**（见 services/frames.py），
-    # 不会被长视频拖死，但取值决定时间分辨率与响应时间：
-    #   100 帧 / 93 秒视频 -> 每 0.96 秒一个样本，同步请求约 35 秒
-    #   200 帧 / 93 秒视频 -> 每 0.48 秒一个样本，同步请求约 59 秒
-    # 取 100 是因为**检测目前是同步的**，59 秒已接近浏览器/反代的 60 秒超时线。
-    # 等后端同学把它改成异步（立刻返回 task_id + 前端轮询进度），可以再往上调。
-    max_process_frames: int = 100
+    # 每个任务最多处理多少帧。0 或负数表示**不限制**：按 media.frame_stride
+    # 处理完整段视频（stride=1 即逐帧）。
+    # 正数时仍按均匀铺满整段视频的逻辑（见 services/frames.py）。
+    max_process_frames: int = 0
+    # 单个任务的墙钟时间上限（秒）；0 / 负数 = 不限制。
+    # 逐帧 + 无帧数上限时建议在演示环境按需设置；到点后任务标记 timeout 并保留已处理结果。
+    task_timeout_s: float = 0.0
+    # 视频默认不逐帧落 JPEG（视频播放用 <video>，只需告警快照）；设 true 可恢复旧行为。
+    save_all_frames: bool = False
     # 推理后端：stub（假框，模型没训好时用）/ ultralytics（接真实权重）
     detector_backend: str = "stub"
     rgb_weights: str = ""
@@ -64,9 +79,28 @@ class Settings(BaseSettings):
     ir_imgsz: int = 640
     # 推理设备："0" = 第一块 GPU；"cpu" = 纯 CPU。
     # 容器里没有 GPU 时必须设 cpu，否则 ultralytics 报 invalid device。
-    detect_device: str = "cpu"
+    detect_device: str = ""
     # 半精度只在 GPU 上有意义（CPU 上会报错），默认关。
     detect_half: bool = False
+
+    # ---- 运动轨迹 / 预测辅助 ----
+    # 默认关闭，feature 分支验证通过后再打开；关闭时行为与原来完全一致。
+    tracking_enabled: bool = True
+    # 新轨迹至少命中多少帧才允许进入确认态
+    track_confirm_hits: int = 3
+    # 连续丢失多少帧后删除轨迹
+    track_max_misses: int = 3
+    # 关联门限（归一化坐标）：至少 2 倍目标尺寸，避免小目标因 IoU=0 丢配
+    track_gate_min: float = 0.02
+    # 归一化坐标/秒；低于该速度视为静止热斑，不告警。
+    # 逐帧推理时热斑的像素级抖动会被除以 0.04s 放大，原 0.003 会误确认，
+    # 所以默认提高到 0.08（真实无人机在 AVID 上通常约 0.1–0.3/s）。
+    track_min_motion: float = 0.08
+    # 高置信度目标允许在低运动时也确认（给悬停/真实目标留口子）
+    track_high_score_confirm: float = 0.65
+    # tentative / static 轨迹的分数缩放
+    track_tentative_score_scale: float = 0.5
+    track_static_score_scale: float = 0.3
 
     # ---- 后台执行（方案 A：异步 + 流式）----
     # 任务不再同步跑在请求里，而是丢进线程池，接口立刻返回。

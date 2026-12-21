@@ -97,4 +97,7 @@ class DetectionOut(BaseModel):
     y1: float
     x2: float
     y2: float
+    track_id: int | None = None
+    track_state: str = ""
+    alert_allowed: bool = True
     ref_modality: ReferenceModality

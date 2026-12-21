@@ -18,7 +18,7 @@
 
   let task, frames, boxesByFrame, regionList;
   // 处理中实时状态：renderFrameBoxes 也要读它（角标前缀），所以提前声明
-  const LIVE = { running: false, total: null, processed: 0, done: false, frontierMs: 0, waiting: false, wsOk: false };
+  const LIVE = { running: false, total: null, processed: 0, done: false, frontierMs: 0, waiting: false, wsOk: false, lastFrameAt: 0 };
   try {
     task = await api(`/detect-tasks/${taskId}`);
     frames = await api(`/detect-tasks/${taskId}/frames`);
@@ -48,6 +48,7 @@
       <h1>${esc(media.original_name || '检测任务 ' + task.id)}</h1>
       ${statusTag(task.status)}
       <span class="tag mut">${task.requested_mode}${task.actual_mode ? ' → ' + task.actual_mode : ''}</span>
+      ${(task.status === 'pending' || task.status === 'running') ? '<button class="btn sm" id="btnCancel">取消任务</button>' : ''}
     </div>
 
     <div class="card">
@@ -72,6 +73,11 @@
           <input type="checkbox" id="chkRegions" ${regionList.length ? 'checked' : 'disabled'} />
           显示警戒区域${regionList.length ? `（${regionList.length} 个）` : '（未设置）'}
         </label>
+        <label class="chk" title="只在画面上合并同目标的近邻框，不改数据库/告警">
+          <input type="checkbox" id="chkMergeGhosts" checked />
+          合并重叠框（演示）
+        </label>
+        <span style="font-size:12px;color:#94a3b8">实线 = confirmed；虚线 = tentative / static（不告警）</span>
         <span class="spacer"></span>
         ${isVideo ? '<button class="btn sm" id="btnDownload">下载标注视频</button>' : ''}
       </div>
@@ -142,6 +148,23 @@
     </div>`;
 
   // 方案 A：任务异步执行时，播放器初始化完成后由 startLive() 接管实时叠加，
+  const btnCancel = $('#btnCancel');
+  if (btnCancel) {
+    btnCancel.onclick = async () => {
+      if (!confirm('确定取消这个检测任务？已处理的部分结果会保留。')) return;
+      btnCancel.disabled = true;
+      btnCancel.textContent = '取消中…';
+      try {
+        await api(`/detect-tasks/${task.id}/cancel`, { method: 'POST' });
+        toast('已请求取消，等待当前帧结束');
+        setTimeout(() => location.reload(), 1200);
+      } catch (err) {
+        toast('取消失败：' + err.message, true);
+        btnCancel.disabled = false;
+        btnCancel.textContent = '取消任务';
+      }
+    };
+  }
 
   const fitBox = $('#fitBox');
   const overlay = $('#overlay');
@@ -149,12 +172,19 @@
 
   // 是否叠加显示警戒区域（有区域时默认开）
   let showRegions = regionList.length > 0;
+  // 演示用：把同一目标的重叠近邻框在画面上合并为一个；不改 detections/告警
+  let mergeGhosts = true;
   // 由「图片 / 视频」两个分支各自赋值，供开关和下载后重绘使用
   let redraw = () => {};
 
   const chkRegions = $('#chkRegions');
   if (chkRegions) {
     chkRegions.onchange = () => { showRegions = chkRegions.checked; redraw(); };
+  }
+  const chkMergeGhosts = $('#chkMergeGhosts');
+  if (chkMergeGhosts) {
+    mergeGhosts = chkMergeGhosts.checked;
+    chkMergeGhosts.onchange = () => { mergeGhosts = chkMergeGhosts.checked; redraw(); };
   }
 
   /* 下载标注视频：区域轮廓 + 检测框烧进画面，后端渲染。
@@ -211,9 +241,39 @@
    */
 
 
+  /**
+   * 仅用于画面显示：把同一目标的近邻重影框合并为一个。
+   * 不改 detections、不改 track_id、不改告警；分析模式可关闭开关看全部框。
+   * 先保留 alert_allowed，再按 score 排序，取中心距离/尺寸最合理者。
+   */
+  function collapseGhostBoxes(list) {
+    if (!mergeGhosts || list.length < 2) return list;
+    const sorted = [...list].sort((a, b) => {
+      const aa = a.alert_allowed !== false ? 1 : 0, bb = b.alert_allowed !== false ? 1 : 0;
+      return bb - aa || (b.score || 0) - (a.score || 0);
+    });
+    const kept = [];
+    for (const b of sorted) {
+      const bcx = (b.x1 + b.x2) / 2, bcy = (b.y1 + b.y2) / 2;
+      const bd = Math.hypot(b.x2 - b.x1, b.y2 - b.y1) || 1e-6;
+      const dup = kept.some((k) => {
+        const kcx = (k.x1 + k.x2) / 2, kcy = (k.y1 + k.y2) / 2;
+        const kd = Math.hypot(k.x2 - k.x1, k.y2 - k.y1) || 1e-6;
+        const dist = Math.hypot(bcx - kcx, bcy - kcy) / Math.max(bd, kd);
+        const wr = (b.x2 - b.x1) / Math.max(1e-6, k.x2 - k.x1);
+        const hr = (b.y2 - b.y1) / Math.max(1e-6, k.y2 - k.y1);
+        const sizeRatio = Math.max(wr, 1 / Math.max(wr, 1e-6)) * Math.max(hr, 1 / Math.max(hr, 1e-6));
+        return dist <= 0.30 && sizeRatio <= 3.0;
+      });
+      if (!dup) kept.push(b);
+    }
+    return kept;
+  }
+
   function renderFrameBoxes(frameIndex, natW, natH) {
     // frameIndex === null 表示"这个时间点还没处理到"：只画警戒区域，不画任何框
-    const boxes = frameIndex == null ? [] : (boxesByFrame.get(frameIndex) || []);
+    const rawBoxes = frameIndex == null ? [] : (boxesByFrame.get(frameIndex) || []);
+    const boxes = collapseGhostBoxes(rawBoxes);
     const f = frameIndex == null ? null : frames.find((x) => x.frame_index === frameIndex);
     const count = f ? f.intrusion_count : 0;
 
@@ -271,18 +331,36 @@
     }
 
     boxes.forEach((b, i) => {
-      const inside = i < count;
+      const state = b.track_state || '';
+      const isTentative = state === 'tentative';
+      const isStatic = state === 'static';
+      const tracked = isTentative || isStatic;
+      // 只有 confirmed 且 alert_allowed 的框才算“侵入”；tentative/static
+      // 保留在画面中作为证据，但不参与入侵计数、不告警。
+      const inside = !tracked && b.alert_allowed !== false && i < count;
       const x = ox + b.x1 * dw, y = oy + b.y1 * dh;
       const w = (b.x2 - b.x1) * dw, h = (b.y2 - b.y1) * dh;
-      ctx.strokeStyle = inside ? '#ef4444' : '#22c55e';
+
+      ctx.setLineDash(tracked ? [6, 4] : []);
+      if (tracked) {
+        ctx.strokeStyle = isStatic ? '#94a3b8' : '#f59e0b';
+      } else {
+        ctx.strokeStyle = inside ? '#ef4444' : '#22c55e';
+      }
       ctx.strokeRect(x, y, w, h);
 
-      const label = b.score.toFixed(2) + (inside ? ' 侵入' : '');
+      const prefix = isTentative ? '暂定 ' : isStatic ? '静态 ' : '';
+      const label = prefix + b.score.toFixed(2) + (inside ? ' 侵入' : '');
       const tw = ctx.measureText(label).width;
-      ctx.fillStyle = inside ? 'rgba(239,68,68,.88)' : 'rgba(34,197,94,.88)';
+      if (tracked) {
+        ctx.fillStyle = isStatic ? 'rgba(100,116,139,.92)' : 'rgba(245,158,11,.92)';
+      } else {
+        ctx.fillStyle = inside ? 'rgba(239,68,68,.88)' : 'rgba(34,197,94,.88)';
+      }
       ctx.fillRect(x, Math.max(0, y - 15), tw + 8, 15);
       ctx.fillStyle = '#fff';
       ctx.fillText(label, x + 4, Math.max(11, y - 4));
+      ctx.setLineDash([]);
     });
   }
 
@@ -443,12 +521,16 @@
   vid.addEventListener('ended', syncPlayBtn);
   vid.addEventListener('seeked', updateOverlay);
 
-  // 播放守卫：用 requestAnimationFrame 检查"已处理边界"。
-  // 不能只靠 timeupdate——它只有 ~4Hz，25fps 下一次能多播 5–6 帧，
-  // 那几帧是没处理过的，画面会先出现"没有框的目标"。
+  // 播放守卫：用 requestAnimationFrame 同时做两件事：
+  // 1) 检查 "已处理边界"（不能只靠 timeupdate，它只有 ~4Hz）；
+  // 2) 按当前 video.currentTime 重算/重绘检测框。
+  //    不能只在 timeupdate 里 updateOverlay：25fps 视频下 timeupdate 约 4Hz，
+  //    框会落后 5–6 帧（约 200–250ms），看起来就像"框追不上目标"。
   let guardRaf = 0;
   function guardTick() {
     checkFrontier();
+    updateOverlay();
+    updateProgress();
     guardRaf = requestAnimationFrame(guardTick);
   }
   function startGuard() {
@@ -614,6 +696,7 @@
     if (!frames.some((x) => x.frame_index === entry.frame_index)) frames.push(entry);
     boxesByFrame.set(m.frame_index, (m.boxes || []).map((b) => ({ ...b, frame_index: m.frame_index })));
     LIVE.processed = m.processed || frames.length;
+    LIVE.lastFrameAt = Date.now();
     if (m.total) LIVE.total = m.total;
     refreshLiveBadge();
     scheduleChips();
@@ -647,20 +730,29 @@
       try {
         const t = await api(`/detect-tasks/${taskId}`);
         if (!LIVE.wsOk) badge.textContent = `已处理 ${t.frames_processed ?? 0} 帧（轮询刷新中）`;
+        // 关键：/frames + /detections 是数据库已 commit 的快照，WS 可能已经领先
+        // 若干帧（DB 每 50 帧才 commit）。这里必须**合并**，不能整体覆盖/清空，
+        // 否则 WS 新帧被清掉，画面上会间歇性缺框。
         if ((t.frames_processed ?? 0) !== last) {
           last = t.frames_processed;
           const all = await api(`/detect-tasks/${taskId}/frames`);
           const dets = await api(`/detect-tasks/${taskId}/detections`);
+          const byIndex = new Map(frames.map((f) => [f.frame_index, f]));
+          for (const f of all) byIndex.set(f.frame_index, f);
           frames.length = 0;
-          frames.push(...all);
-          boxesByFrame.clear();
+          frames.push(...[...byIndex.values()].sort((a, b) => a.frame_index - b.frame_index));
+          const dbBoxes = new Map();
           for (const d of dets) {
-            if (!boxesByFrame.has(d.frame_index)) boxesByFrame.set(d.frame_index, []);
-            boxesByFrame.get(d.frame_index).push(d);
+            if (!dbBoxes.has(d.frame_index)) dbBoxes.set(d.frame_index, []);
+            dbBoxes.get(d.frame_index).push(d);
+          }
+          // 已有 WS 框的帧保留 WS 版本；只在缺失时补 DB 版本。
+          for (const [idx, bs] of dbBoxes) {
+            if (!boxesByFrame.has(idx)) boxesByFrame.set(idx, bs);
           }
           renderChips();
         }
-        if (['succeeded', 'failed', 'timeout'].includes(t.status)) {
+        if (['succeeded', 'failed', 'timeout', 'cancelled'].includes(t.status)) {
           clearInterval(timer);
           finishLive(t.status === 'failed' ? 'error' : 'ok');
         }
@@ -683,6 +775,7 @@
 
     let fellBack = false;
     const fallback = () => {
+      LIVE.wsOk = false;
       if (!fellBack && !LIVE.done) {
         fellBack = true;
         console.warn('[live] WebSocket 不可用，继续用轮询');

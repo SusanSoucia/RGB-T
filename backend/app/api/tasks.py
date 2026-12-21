@@ -34,6 +34,7 @@ from app.models.enums import DetectionMode, MediaType, RequestMode, TaskStatus
 from app.schemas import DetectionOut, FrameOut, Page, TaskBulkDelete, TaskCreate, TaskOut
 from app.services.frames import frame_image_path
 from app.services.render import boxes_from_detections, export_annotated
+from app.services.runner import cancel as cancel_job
 from app.services.runner import submit
 from app.services.selector import validate_manual_mode
 from app.services.storage import purge_media_files, purge_task_files
@@ -252,6 +253,31 @@ def retry_task(
 
     if not submit(task.id):  # 并发时被别人抢先提交了
         raise ApiError("TASK_ALREADY_RUNNING", "任务已在执行中", 409)
+    return TaskOut.model_validate(task)
+
+
+@router.post("/{task_id}/cancel", response_model=TaskOut, summary="取消排队或执行中的任务")
+def cancel_task(
+    task_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> TaskOut:
+    """协作式取消：执行中的任务在下一帧前停下，保留已处理结果。"""
+    task = _get_task(db, task_id, user)
+    if task.status not in (TaskStatus.pending, TaskStatus.running):
+        raise ApiError(
+            "TASK_NOT_RUNNING",
+            "任务不在排队或执行中，无法取消",
+            409,
+            {"task_id": task.id, "status": task.status.value},
+        )
+    if not cancel_job(task.id):
+        # pending 但尚未被线程池接手（例如启动恢复前的任务）
+        task.status = TaskStatus.cancelled
+        task.error_message = "用户取消"
+        task.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(task)
     return TaskOut.model_validate(task)
 
 

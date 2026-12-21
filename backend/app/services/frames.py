@@ -41,23 +41,22 @@ class FramePair:
     ir: np.ndarray | None
 
 
-def effective_stride(total: int | None, stride: int, limit: int) -> int:
-    """实际抽帧步长：保证 limit 帧均匀铺满整段视频。
-
-    与 `iter_frame_pairs` 内部用的是同一份逻辑——把它抽出来是为了让
-    后台任务在**解码之前**就能算出"这一趟大概要处理多少帧"，用于进度条。
-    """
+def effective_stride(total: int | None, stride: int, limit: int | None) -> int:
+    """实际抽帧步长；limit 为 None/0/负数 表示不限制，直接使用 stride。"""
     stride = max(1, int(stride))
-    limit = max(1, int(limit))
+    if limit is None or int(limit) <= 0:
+        return stride
     if total and total > 0:
-        return max(stride, math.ceil(total / limit))
+        return max(stride, math.ceil(total / int(limit)))
     return stride
 
 
-def expected_samples(total: int | None, stride: int, limit: int) -> int | None:
+def expected_samples(total: int | None, stride: int, limit: int | None) -> int | None:
     """预计会处理多少帧；总帧数未知时返回 None（进度条显示为不确定态）。"""
     if not total or total <= 0:
         return None
+    if limit is None or int(limit) <= 0:
+        return math.ceil(total / max(1, int(stride)))
     eff = effective_stride(total, stride, limit)
     return min(int(limit), math.ceil(total / eff))
 
@@ -71,7 +70,8 @@ def iter_frame_pairs(
     max_frames: int | None = None,
 ) -> Iterator[FramePair]:
     stride = max(1, int(stride))
-    limit = max_frames or settings.max_process_frames
+    raw_limit = max_frames if max_frames is not None else settings.max_process_frames
+    limit = int(raw_limit) if raw_limit is not None and int(raw_limit) > 0 else None
 
     # ---------- 单张图片 ----------
     if not is_video:
@@ -105,7 +105,7 @@ def iter_frame_pairs(
         # 163 秒 / 9777 帧的视频要顺序读完才抽 100 帧，实测 20.7s；
         # 直接 seek 到采样点约 5.9s。步长小时（短视频/逐帧）顺序读更划算。
         if total > 0 and eff_stride >= settings.seek_sample_threshold:
-            while yielded < limit:
+            while limit is None or yielded < limit:
                 want = yielded * eff_stride
                 if want >= total:
                     break
@@ -135,7 +135,7 @@ def iter_frame_pairs(
             return
 
         # ---- 小步长：顺序解码（seek 反而更慢）----
-        while yielded < limit:
+        while limit is None or yielded < limit:
             ok_rgb, frame_rgb = cap_rgb.read()
             # 红外与可见光同步读取（同一帧号），长度不一致时以可见光为准
             frame_ir = None
@@ -159,10 +159,16 @@ def iter_frame_pairs(
             cap_ir.release()
 
 
+_frame_dirs: set[str] = set()
+
+
 def frame_image_path(media_id: int, frame_index: int) -> Path:
     """处理过的帧落盘位置。前端按 (media_id, frame_index) 取图。"""
     d = Path(settings.frames_dir) / str(media_id)
-    d.mkdir(parents=True, exist_ok=True)
+    key = str(d)
+    if key not in _frame_dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        _frame_dirs.add(key)
     return d / f"{frame_index}.jpg"
 
 
@@ -171,7 +177,8 @@ def save_frame_image(media_id: int, frame_index: int, img: np.ndarray | None) ->
         return None
     path = frame_image_path(media_id, frame_index)
     try:
-        if not cv2.imwrite(str(path), img):
+        # 快照只需人看/告警留证；85 质量比默认 95 明显更快。
+        if not cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 85]):
             return None
     except Exception:  # noqa: BLE001
         return None

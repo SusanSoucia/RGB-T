@@ -66,6 +66,7 @@ class TaskStatus(str, Enum):
     succeeded = "succeeded"
     failed = "failed"
     timeout = "timeout"
+    cancelled = "cancelled"
 
 
 class RegionShape(str, Enum):

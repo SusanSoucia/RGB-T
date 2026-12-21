@@ -96,6 +96,7 @@ function statusTag(status) {
     pending: ['warn', '排队中'],
     failed: ['err', '失败'],
     timeout: ['err', '超时'],
+    cancelled: ['mut', '已取消'],
   };
   const [cls, label] = map[status] || ['mut', status];
   return `<span class="tag ${cls}">${label}</span>`;
