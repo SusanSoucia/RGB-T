@@ -5,6 +5,15 @@
 当前分支：`feature/predictive-roi-tracking`  
 安全约束：**没有改 main、没有推送 main；改动只放 feature 分支。**
 
+## 0. 交付状态
+
+- 改动已**本地提交**到 `feature/predictive-roi-tracking`（具体 commit 看 `git log`）；
+- 原 GitHub remote 推送因本机 HTTPS token 无效而失败，**当前没有上传到 GitHub**；
+- `main` / `origin/main` 仍是 `59b694f`，没有改动；
+- 离线交接文件在工作区根目录：
+  - `handoff-2026-12-21-main-to-current.patch`
+  - `handoff-2026-12-21-main-to-current.bundle`
+
 ## 1. 先看这里
 
 如果你是前端组员，重点关注：
@@ -31,7 +40,7 @@
 - 前端轨迹状态/重影合并/播放平滑/live 合并；
 - 本次的逐帧性能与快照优化。
 
-当前工作区相对 main 是**未提交改动**；交接时应整体作为 `feature/predictive-roi-tracking` 分支的提交。
+当前分支相对 main 是**一次完整提交**（`feat: AVID dual-modal fusion, tracking gate, task controls and live playback fixes`），交接时以 `feature/predictive-roi-tracking` 为准；`main` 保持原样。
 
 改动分为 6 块：
 
