@@ -37,6 +37,19 @@ class ImageStats:
             sharpness=float(cv2.Laplacian(gray, cv2.CV_64F).var()),
         )
 
+    @classmethod
+    def median(cls, samples: list["ImageStats"]) -> "ImageStats | None":
+        """多帧统计的逐项中位数；空列表返回 None。"""
+        if not samples:
+            return None
+        n = len(samples)
+        vals = []
+        for field in ("brightness", "contrast", "sharpness"):
+            xs = sorted(float(getattr(s, field)) for s in samples)
+            mid = n // 2
+            vals.append(xs[mid] if n % 2 else (xs[mid - 1] + xs[mid]) / 2)
+        return cls(*vals)
+
 
 @dataclass
 class MediaProbe:

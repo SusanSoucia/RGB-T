@@ -1,0 +1,133 @@
+"""自适应模态选择器测试。"""
+
+import unittest
+
+from app.models.enums import DetectionMode
+from app.services.imaging import ImageStats
+from app.services.selector import decide_mode, validate_manual_mode
+
+
+def stats(brightness=120.0, contrast=30.0, sharpness=120.0):
+    return ImageStats(brightness=brightness, contrast=contrast, sharpness=sharpness)
+
+
+class SelectorTests(unittest.TestCase):
+    def test_only_rgb(self):
+        d = decide_mode(has_rgb=True, has_ir=False, stats_rgb=stats())
+        self.assertEqual(d.mode, DetectionMode.rgb)
+        self.assertIn("红外通道缺失", d.reason)
+
+    def test_only_ir(self):
+        d = decide_mode(has_rgb=False, has_ir=True)
+        self.assertEqual(d.mode, DetectionMode.ir)
+        self.assertIn("可见光通道缺失", d.reason)
+
+    def test_good_rgb_uses_rgb(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(), stats_ir=stats(brightness=100, contrast=45, sharpness=150),
+        )
+        self.assertEqual(d.mode, DetectionMode.rgb)
+        self.assertEqual(d.evidence["sample_count"], 1)
+        self.assertIn("stats_rgb", d.evidence)
+        self.assertIn("stats_ir", d.evidence)
+
+    def test_dark_rgb_good_ir_uses_ir(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=20, contrast=15, sharpness=80),
+            stats_ir=stats(brightness=100, contrast=45, sharpness=150),
+        )
+        self.assertEqual(d.mode, DetectionMode.ir)
+        self.assertTrue(d.evidence["ir_quality"]["usable"])
+
+    def test_dark_rgb_bad_ir_falls_back_to_fusion(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=20, contrast=15, sharpness=80),
+            stats_ir=stats(brightness=100, contrast=5, sharpness=150),
+        )
+        self.assertEqual(d.mode, DetectionMode.fusion)
+        self.assertFalse(d.evidence["ir_quality"]["contrast_ok"])
+        self.assertIn("红外质量不足", d.reason)
+
+    def test_dark_rgb_blurry_ir_falls_back_to_fusion(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=20, contrast=15, sharpness=80),
+            stats_ir=stats(brightness=100, contrast=45, sharpness=1),
+        )
+        self.assertEqual(d.mode, DetectionMode.fusion)
+        self.assertFalse(d.evidence["ir_quality"]["sharpness_ok"])
+
+    def test_bad_rgb_quality_uses_fusion(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=120, contrast=20, sharpness=60),
+            stats_ir=stats(brightness=100, contrast=45, sharpness=150),
+        )
+        self.assertEqual(d.mode, DetectionMode.fusion)
+        self.assertIn("对比度低", d.reason)
+        self.assertIn("清晰度低", d.reason)
+
+    def test_bad_rgb_and_bad_ir_still_fusion(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=120, contrast=20, sharpness=60),
+            stats_ir=stats(brightness=100, contrast=3, sharpness=2),
+        )
+        self.assertEqual(d.mode, DetectionMode.fusion)
+
+    def test_avid_like_stats_still_fusion(self):
+        # AVID 原始帧典型值：亮度正常、对比度正常、清晰度 72 < 100
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=124.7, contrast=27.9, sharpness=72.0),
+            stats_ir=stats(brightness=99.6, contrast=43.0, sharpness=148.6),
+            sample_count=5,
+        )
+        self.assertEqual(d.mode, DetectionMode.fusion)
+        self.assertEqual(d.evidence["sample_count"], 5)
+
+    def test_dark_without_ir_stats_keeps_legacy_ir(self):
+        d = decide_mode(
+            has_rgb=True, has_ir=True,
+            stats_rgb=stats(brightness=20, contrast=15, sharpness=80),
+            stats_ir=None,
+        )
+        self.assertEqual(d.mode, DetectionMode.ir)
+
+
+class ImageStatsTests(unittest.TestCase):
+    def test_median(self):
+        xs = [stats(brightness=10, contrast=1, sharpness=100),
+              stats(brightness=30, contrast=3, sharpness=300),
+              stats(brightness=20, contrast=2, sharpness=200)]
+        m = ImageStats.median(xs)
+        self.assertEqual((m.brightness, m.contrast, m.sharpness), (20.0, 2.0, 200.0))
+
+    def test_median_even_and_empty(self):
+        m = ImageStats.median([stats(brightness=10, contrast=1, sharpness=100),
+                               stats(brightness=30, contrast=3, sharpness=300)])
+        self.assertEqual((m.brightness, m.contrast, m.sharpness), (20.0, 2.0, 200.0))
+        self.assertIsNone(ImageStats.median([]))
+
+
+class ManualModeTests(unittest.TestCase):
+    def test_manual_missing_ir_raises(self):
+        from app.core.errors import ApiError
+        with self.assertRaises(ApiError):
+            validate_manual_mode(DetectionMode.ir, has_rgb=True, has_ir=False)
+        with self.assertRaises(ApiError):
+            validate_manual_mode(DetectionMode.fusion, has_rgb=True, has_ir=False)
+        with self.assertRaises(ApiError):
+            validate_manual_mode(DetectionMode.rgb, has_rgb=False, has_ir=True)
+
+    def test_manual_available_ok(self):
+        validate_manual_mode(DetectionMode.rgb, has_rgb=True, has_ir=False)
+        validate_manual_mode(DetectionMode.ir, has_rgb=True, has_ir=True)
+        validate_manual_mode(DetectionMode.fusion, has_rgb=True, has_ir=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

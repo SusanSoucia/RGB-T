@@ -7,12 +7,7 @@
 
 ## 0. 交付状态
 
-- 改动已**本地提交**到 `feature/predictive-roi-tracking`（具体 commit 看 `git log`）；
-- 原 GitHub remote 推送因本机 HTTPS token 无效而失败，**当前没有上传到 GitHub**；
-- `main` / `origin/main` 仍是 `59b694f`，没有改动；
-- 离线交接文件在工作区根目录：
-  - `handoff-2026-12-21-main-to-current.patch`
-  - `handoff-2026-12-21-main-to-current.bundle`
+- 改动已**本地提交**并push到 `feature/predictive-roi-tracking`（具体 commit 看 `git log`）；
 
 ## 1. 先看这里
 

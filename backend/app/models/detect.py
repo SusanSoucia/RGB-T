@@ -51,6 +51,8 @@ class DetectTask(Base, TimestampMixin):
     )
     # 选择原因必须持久化：自动回退不能静默（需求 §3.5）
     decision_reason: Mapped[str | None] = mapped_column(String(512))
+    # 自动/手动选择的原始统计证据（JSON：亮度/对比度/清晰度、阈值、采样帧数）
+    decision_evidence: Mapped[str | None] = mapped_column(Text)
 
     # 双模态输出统一到哪个坐标系（需求 FR-07 要求"说明参考模态"）
     ref_modality: Mapped[ReferenceModality] = mapped_column(

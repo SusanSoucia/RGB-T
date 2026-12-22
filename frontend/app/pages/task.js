@@ -9,6 +9,12 @@
   await requireAuth();
   mountTopbar('tasks');
 
+  /** decision_evidence 是 JSON 字符串；美观输出，解析失败时原样显示。 */
+  function prettyEvidence(raw) {
+    if (!raw) return '';
+    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return String(raw); }
+  }
+
   const detailBox = $('#detailBox');
   const taskId = queryParam('id');
   if (!taskId) {
@@ -64,6 +70,10 @@
         <div><span class="k">推理累计</span><span class="v">${task.inference_ms_total != null ? task.inference_ms_total + ' ms' : '—'}</span></div>
       </div>
       <div class="reason"><b>模式选择原因：</b>${esc(task.decision_reason || '—')}</div>
+      ${task.decision_evidence ? `<details class="decision-evidence" style="margin-top:8px">
+        <summary style="cursor:pointer;color:#94a3b8">查看选择依据（采样帧统计 / 阈值）</summary>
+        <pre style="white-space:pre-wrap;font-size:12px;color:#94a3b8;margin:8px 0 0">${esc(prettyEvidence(task.decision_evidence))}</pre>
+      </details>` : ''}
     </div>
 
     <div class="card">

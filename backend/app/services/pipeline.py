@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -69,16 +70,37 @@ def _abs(rel: str | None) -> Path | None:
 
 
 def _resolve_mode(
-    task: DetectTask, *, has_rgb: bool, has_ir: bool, stats_rgb: ImageStats | None
-) -> tuple[DetectionMode, str]:
-    """手动模式只校验，自动模式才走选择器。"""
+    task: DetectTask,
+    *,
+    has_rgb: bool,
+    has_ir: bool,
+    stats_rgb: ImageStats | None,
+    stats_ir: ImageStats | None = None,
+    sample_count: int = 1,
+) -> tuple[DetectionMode, str, dict]:
+    """手动模式只校验，自动模式才走选择器；返回 mode / reason / evidence。"""
     if task.requested_mode == RequestMode.auto:
-        decision = decide_mode(has_rgb=has_rgb, has_ir=has_ir, stats_rgb=stats_rgb)
-        return decision.mode, decision.reason
+        decision = decide_mode(
+            has_rgb=has_rgb,
+            has_ir=has_ir,
+            stats_rgb=stats_rgb,
+            stats_ir=stats_ir,
+            sample_count=sample_count,
+        )
+        return decision.mode, decision.reason, decision.evidence
 
     mode = DetectionMode(task.requested_mode.value)
     validate_manual_mode(mode, has_rgb=has_rgb, has_ir=has_ir)
-    return mode, "用户手动指定模式"
+    evidence: dict = {
+        "manual": True,
+        "requested_mode": task.requested_mode.value,
+        "sample_count": max(1, int(sample_count)),
+    }
+    if stats_rgb is not None:
+        evidence["stats_rgb"] = stats_rgb.as_dict()
+    if stats_ir is not None:
+        evidence["stats_ir"] = stats_ir.as_dict()
+    return mode, "用户手动指定模式", evidence
 
 
 _MISSING = object()
@@ -266,20 +288,41 @@ def _execute(
         max_frames=limit,
     )
 
-    # 先取第一帧：自动选模态要用它的亮度/对比度统计
-    first = next(frames_iter, None)
-    if first is None:
+    # 自动选模态：视频取前 N 帧的中位统计，避免首帧黑屏/转场误判；
+    # 图片只用唯一一帧。采样帧随后照常进入检测，不丢帧。
+    sample_target = max(1, settings.selector_sample_frames) if is_video else 1
+    samples = []
+    while len(samples) < sample_target:
+        fp = next(frames_iter, None)
+        if fp is None:
+            break
+        samples.append(fp)
+    if not samples:
         raise ApiError("MEDIA_UNSUPPORTED_FORMAT", "无法从该媒体中解出任何帧", 415)
+    first = samples[0]
 
-    stats_rgb = ImageStats.from_bgr(first.rgb) if first.rgb is not None else None
-    mode, reason = _resolve_mode(
+    stats_rgb = ImageStats.median(
+        [ImageStats.from_bgr(fp.rgb) for fp in samples if fp.rgb is not None]
+    )
+    stats_ir = ImageStats.median(
+        [ImageStats.from_bgr(fp.ir) for fp in samples if fp.ir is not None]
+    )
+    mode, reason, mode_evidence = _resolve_mode(
         task,
         has_rgb=has_rgb or (first.rgb is not None),
-        has_ir=has_ir,
+        has_ir=has_ir or (first.ir is not None),
         stats_rgb=stats_rgb,
+        stats_ir=stats_ir,
+        sample_count=len(samples),
     )
     task.actual_mode = mode
     task.decision_reason = reason
+    try:
+        task.decision_evidence = json.dumps(
+            mode_evidence, ensure_ascii=False, sort_keys=True
+        )
+    except (TypeError, ValueError):
+        task.decision_evidence = None
     task.ref_modality = (
         ReferenceModality.ir if mode == DetectionMode.ir else ReferenceModality.rgb
     )
@@ -322,7 +365,7 @@ def _execute(
     commit_every = max(1, settings.db_commit_every)
 
     stop_reason: str | None = None
-    for fp in itertools.chain([first], frames_iter):
+    for fp in itertools.chain(samples, frames_iter):
         # 协作式取消/超时：每帧开始前检查，保留已处理结果，不再启动新帧。
         if should_stop is not None:
             stop_reason = should_stop()

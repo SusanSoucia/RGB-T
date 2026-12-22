@@ -1,13 +1,13 @@
-"""自适应模态选择 —— 本项目的核心逻辑。
+"""自适应模态选择。
 
-为什么单独一个模块：
-1. 它是需求 FR-06 的核心，必须能被**独立测试**（不依赖数据库、不依赖模型）；
-2. 阈值要反复调，隔离出来改起来不会牵动其它地方；
-3. 以后想从规则式升级成学习式（小分类器），只需要替换 `decide_mode` 的实现，
-   调用方一行都不用改。
+当前是**规则式**选择器：依据可见光/红外的多帧质量统计 + 模态可用性。
+后续要升级成学习式选择器时，只需要替换 `decide_mode`，调用方不变。
 
-**当前是规则式**，依据可见光帧的三个指标（亮度/对比度/清晰度）+ 模态可用性。
-阈值来自 `settings.selector_*`，是待标定的经验值，必须用基线实验重定。
+选择优先级：
+    模态缺失 → 退到唯一可用模态
+    低照度   → 红外（但先确认 IR 质量可用，否则退化到 fusion）
+    质量差   → 双模态协同
+    否则     → 可见光
 """
 
 from __future__ import annotations
@@ -39,25 +39,27 @@ def decide_mode(
     has_rgb: bool,
     has_ir: bool,
     stats_rgb: ImageStats | None = None,
+    stats_ir: ImageStats | None = None,
+    sample_count: int = 1,
 ) -> ModeDecision:
-    """按规则挑一个检测模式，并给出**人能读懂**的理由。
+    """按规则选择一个检测模式，并给出人能读懂的理由。
 
-    判定用可见光帧的统计量，因为"光照条件"只有可见光能反映；
-    热红外的亮度值由探测器增益决定，不能当环境光用（这点很容易搞错）。
-
-    优先级（与 README §7.3 一致）：
-        模态缺失   → 退到唯一可用的那个
-        低照度     → 热红外
-        质量差     → 双模态协同
-        否则       → 可见光
+    只衡量可见光质量来决定是否切换；但进入 IR 前会用 IR 自身的对比度/清晰度
+    做可用性门控，避免「RGB 很暗 + IR 也糊」时盲切 IR。
     """
-    ev: dict = {"has_rgb": has_rgb, "has_ir": has_ir}
+    ev: dict = {
+        "has_rgb": has_rgb,
+        "has_ir": has_ir,
+        "sample_count": max(1, int(sample_count)),
+    }
     if stats_rgb is not None:
-        ev.update(stats_rgb.as_dict())
+        ev["stats_rgb"] = stats_rgb.as_dict()
+    if stats_ir is not None:
+        ev["stats_ir"] = stats_ir.as_dict()
 
     # ---- 1. 模态可用性优先：缺哪个就不能用哪个 ----
     if not has_rgb and not has_ir:
-        # 调用方应提前拦掉；这里作为最后防线，退回 rgb 让上层报错
+        # 调用方应提前拦掉；这里作为最后防线，退到 rgb 让上层报错。
         return ModeDecision(DetectionMode.rgb, "无可用模态", ev)
 
     if not has_ir:
@@ -73,15 +75,44 @@ def decide_mode(
     dark = settings.selector_dark_threshold
     contrast_th = settings.selector_contrast_threshold
     sharp_th = settings.selector_sharpness_threshold
+    ir_contrast_th = settings.selector_ir_min_contrast
+    ir_sharp_th = settings.selector_ir_min_sharpness
+
+    ev["thresholds"] = {
+        "dark": dark,
+        "contrast": contrast_th,
+        "sharpness": sharp_th,
+        "ir_min_contrast": ir_contrast_th,
+        "ir_min_sharpness": ir_sharp_th,
+    }
+
+    # IR 质量门控：只有能拿到 IR 统计时才判断；拿不到时不阻断旧行为。
+    if stats_ir is not None:
+        ir_contrast_ok = stats_ir.contrast >= ir_contrast_th
+        ir_sharp_ok = stats_ir.sharpness >= ir_sharp_th
+        ev["ir_quality"] = {
+            "contrast_ok": ir_contrast_ok,
+            "sharpness_ok": ir_sharp_ok,
+            "usable": ir_contrast_ok and ir_sharp_ok,
+        }
 
     if stats_rgb.brightness < dark:
+        if stats_ir is not None and not ev["ir_quality"]["usable"]:
+            return ModeDecision(
+                DetectionMode.fusion,
+                f"低照度（亮度均值 {stats_rgb.brightness:.1f} < {dark:.0f}），"
+                f"但红外质量不足（对比度 {stats_ir.contrast:.1f}、"
+                f"清晰度 {stats_ir.sharpness:.1f}），使用双模态协同",
+                ev,
+            )
+        label = "红外可用" if stats_ir is not None else "红外未做质量评估"
         return ModeDecision(
             DetectionMode.ir,
-            f"低照度（亮度均值={stats_rgb.brightness:.1f} < {dark:.0f}），切热红外",
+            f"低照度（亮度均值 {stats_rgb.brightness:.1f} < {dark:.0f}），{label}，切换热红外",
             ev,
         )
 
-    # ---- 3. 图像质量：糊/低对比时用两路互补 ----
+    # ---- 3. 图像质量：模糊/低对比时用两路互补 ----
     bad_contrast = stats_rgb.contrast < contrast_th
     bad_sharp = stats_rgb.sharpness < sharp_th
     if bad_contrast or bad_sharp:
@@ -100,7 +131,7 @@ def decide_mode(
     return ModeDecision(
         DetectionMode.rgb,
         f"光照与质量正常（亮度={stats_rgb.brightness:.1f}，"
-        f"对比度={stats_rgb.contrast:.1f}），使用可见光",
+        f"对比度={stats_rgb.contrast:.1f}，清晰度={stats_rgb.sharpness:.0f}），使用可见光",
         ev,
     )
 
@@ -126,4 +157,4 @@ def validate_manual_mode(
             {"has_rgb": has_rgb, "has_ir": has_ir},
         )
     if requested == DetectionMode.rgb and not has_rgb:
-        raise ApiError("MODE_INPUT_MISMATCH", "请求可见光模式，但没有可见光帧", 422)
+        raise ApiError("MODE_INPUT_MISMATCH", "请求可见光模式，但没有可见光", 422)

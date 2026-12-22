@@ -54,6 +54,7 @@ class TaskOut(BaseModel):
     requested_mode: RequestMode
     actual_mode: DetectionMode | None = None
     decision_reason: str | None = None
+    decision_evidence: str | None = None
     ref_modality: ReferenceModality
     status: TaskStatus
     error_message: str | None = None

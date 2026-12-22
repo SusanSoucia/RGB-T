@@ -135,6 +135,11 @@ class Settings(BaseSettings):
     selector_contrast_threshold: float = 25.0
     #   清晰度（拉普拉斯方差）低于此值 → 判为模糊
     selector_sharpness_threshold: float = 100.0
+    # 低照度切 IR 前，额外确认 IR 是否可用；这两个值只看 IR 自身的灰度统计。
+    selector_ir_min_contrast: float = 8.0
+    selector_ir_min_sharpness: float = 4.0
+    # 自动模式取前 N 帧统计的中位数（视频默认 5；图片恒为 1），避免首帧黑屏/转场误判。
+    selector_sample_frames: int = 5
 
     # ---- 告警归并（视频场景必须，见 docs/api.md §8.1）----
     # 同一 (media, region) 上，间隔小于该秒数且位置相近的判定并入原告警，
