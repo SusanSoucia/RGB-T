@@ -163,6 +163,158 @@ def probe_confidence(probe_states: list[dict]) -> dict:
     }
 
 
+def _segment_image_stats(segment_states: list[dict], key: str) -> ImageStats | None:
+    """从逐帧 state 的 image 字段恢复并取中位统计。"""
+    vals: list[ImageStats] = []
+    for st in segment_states or []:
+        raw = ((st or {}).get("image") or {}).get(key) or {}
+        try:
+            vals.append(
+                ImageStats(
+                    brightness=float(raw["brightness"]),
+                    contrast=float(raw["contrast"]),
+                    sharpness=float(raw["sharpness"]),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return ImageStats.median(vals)
+
+
+def _ir_usable(stats_ir: ImageStats | None) -> bool:
+    if stats_ir is None:
+        return True  # 未知时不阻断旧行为
+    return (
+        stats_ir.contrast >= settings.selector_ir_min_contrast
+        and stats_ir.sharpness >= settings.selector_ir_min_sharpness
+    )
+
+
+def evaluate_segment(
+    current_mode: DetectionMode,
+    *,
+    segment_states: list[dict],
+    has_rgb: bool,
+    has_ir: bool,
+    pending_mode: DetectionMode | None = None,
+    pending_count: int = 0,
+    frames_since_switch: int = 0,
+    segment_index: int = 0,
+    min_dwell_frames: int | None = None,
+    patience: int | None = None,
+    low_conf: float | None = None,
+    high_conf: float | None = None,
+) -> dict:
+    """分段边界做一次模式评估，带双阈值 + 连续段确认 + 最短保持。
+
+    返回 dict：
+      mode / switched / candidate / pending_mode / pending_count / evidence
+
+    规则：
+      * 图像条件给出 base candidate（暗→IR、质量差→fusion、否则 RGB）；
+      * 当前单模态且本段低置信度 → 候选 fusion；
+      * 当前 fusion 且图像条件支持单模态、本段高置信度 → 才允许降级；
+      * 候选变化需连续 patience 个段且满足最短保持，才真正切换。
+    """
+    seg_len = len(segment_states or [])
+    stats_rgb = _segment_image_stats(segment_states, "rgb")
+    stats_ir = _segment_image_stats(segment_states, "ir")
+    base_decision = decide_mode(
+        has_rgb=has_rgb,
+        has_ir=has_ir,
+        stats_rgb=stats_rgb,
+        stats_ir=stats_ir,
+        sample_count=seg_len,
+    )
+    base = base_decision.mode
+    conf = probe_confidence(segment_states)
+    low = settings.selector_conf_threshold if low_conf is None else low_conf
+    high = settings.selector_conf_high if high_conf is None else high_conf
+    patience_n = max(1, settings.selector_conf_patience if patience is None else patience)
+    dwell_n = max(0, settings.selector_min_dwell_frames if min_dwell_frames is None else min_dwell_frames)
+    ir_ok = _ir_usable(stats_ir)
+
+    # 1) 图像条件 + 置信度 → 候选
+    if current_mode == DetectionMode.fusion:
+        if base == DetectionMode.rgb and conf["mean_max_score"] >= high:
+            candidate = DetectionMode.rgb
+        elif base == DetectionMode.ir and conf["mean_max_score"] >= high and ir_ok:
+            candidate = DetectionMode.ir
+        else:
+            candidate = DetectionMode.fusion
+    else:
+        candidate = base
+        if (
+            candidate in (DetectionMode.rgb, DetectionMode.ir)
+            and conf["mean_max_score"] < low
+            and has_rgb
+            and has_ir
+            and ir_ok
+        ):
+            candidate = DetectionMode.fusion
+
+    # 2) 连续段确认 + 最短保持
+    if candidate == current_mode:
+        new_mode = current_mode
+        new_pending = None
+        new_pending_count = 0
+        switched = False
+    else:
+        new_pending_count = (
+            pending_count + 1 if pending_mode == candidate else 1
+        )
+        ready = new_pending_count >= patience_n and frames_since_switch >= dwell_n
+        if ready:
+            new_mode = candidate
+            new_pending = None
+            new_pending_count = 0
+            switched = True
+        else:
+            new_mode = current_mode
+            new_pending = candidate
+            switched = False
+
+    reason = ""
+    if switched:
+        reason = (
+            f"分段反馈：{current_mode.value} → {new_mode.value} "
+            f"（本段平均最高检测分 {conf['mean_max_score']:.3f}，"
+            f"连续 {patience_n} 段确认）"
+        )
+
+    evidence = {
+        "segment_index": segment_index,
+        "frames": seg_len,
+        "current": current_mode.value,
+        "base_candidate": base.value,
+        "candidate": candidate.value,
+        "mode": new_mode.value,
+        "switched": switched,
+        "mean_max_score": conf["mean_max_score"],
+        "max_score": conf["max_score"],
+        "box_frames": conf["box_frames"],
+        "low_conf": low,
+        "high_conf": high,
+        "patience": patience_n,
+        "min_dwell_frames": dwell_n,
+        "frames_since_switch": frames_since_switch,
+        "pending": new_pending.value if new_pending else None,
+        "pending_count": new_pending_count,
+        "ir_usable": ir_ok,
+        "stats_rgb": stats_rgb.as_dict() if stats_rgb else None,
+        "stats_ir": stats_ir.as_dict() if stats_ir else None,
+    }
+    return {
+        "mode": new_mode,
+        "switched": switched,
+        "candidate": candidate,
+        "pending_mode": new_pending,
+        "pending_count": new_pending_count,
+        "reason": reason,
+        "evidence": evidence,
+    }
+
+
 def refine_mode(
     decision: ModeDecision,
     *,

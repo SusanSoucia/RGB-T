@@ -7,6 +7,7 @@ from app.services.imaging import ImageStats
 from app.services.selector import (
     ModeDecision,
     decide_mode,
+    evaluate_segment,
     probe_confidence,
     refine_mode,
     validate_manual_mode,
@@ -206,6 +207,102 @@ class ConfidenceFeedbackTests(unittest.TestCase):
         )
         self.assertEqual(out.mode, DetectionMode.fusion)
         self.assertFalse(out.evidence["confidence_feedback"]["switched"])
+
+
+def seg_state(score, rgb=(120.0, 30.0, 120.0), ir=(100.0, 45.0, 150.0)):
+    return {
+        "image": {
+            "rgb": {"brightness": rgb[0], "contrast": rgb[1], "sharpness": rgb[2]},
+            "ir": {"brightness": ir[0], "contrast": ir[1], "sharpness": ir[2]},
+        },
+        "detection": {"output": {"max": score}},
+    }
+
+
+class SegmentPolicyTests(unittest.TestCase):
+    def test_rgb_low_conf_needs_two_segments_and_dwell(self):
+        states = [seg_state(0.1), seg_state(0.2), seg_state(None)]
+        first = evaluate_segment(
+            DetectionMode.rgb,
+            segment_states=states,
+            has_rgb=True,
+            has_ir=True,
+            frames_since_switch=25,
+            segment_index=0,
+        )
+        self.assertFalse(first["switched"])
+        self.assertEqual(first["mode"], DetectionMode.rgb)
+        self.assertEqual(first["pending_mode"], DetectionMode.fusion)
+        self.assertEqual(first["pending_count"], 1)
+
+        second = evaluate_segment(
+            DetectionMode.rgb,
+            segment_states=states,
+            has_rgb=True,
+            has_ir=True,
+            pending_mode=first["pending_mode"],
+            pending_count=first["pending_count"],
+            frames_since_switch=50,
+            segment_index=1,
+        )
+        self.assertTrue(second["switched"])
+        self.assertEqual(second["mode"], DetectionMode.fusion)
+        self.assertEqual(second["pending_count"], 0)
+
+    def test_dwell_blocks_early_switch(self):
+        states = [seg_state(0.1)]
+        first = evaluate_segment(
+            DetectionMode.rgb, segment_states=states, has_rgb=True, has_ir=True,
+            frames_since_switch=25,
+        )
+        second = evaluate_segment(
+            DetectionMode.rgb, segment_states=states, has_rgb=True, has_ir=True,
+            pending_mode=first["pending_mode"], pending_count=first["pending_count"],
+            frames_since_switch=25,
+        )
+        self.assertFalse(second["switched"])
+        self.assertEqual(second["mode"], DetectionMode.rgb)
+        self.assertEqual(second["pending_count"], 2)
+
+    def test_rgb_high_conf_stays(self):
+        out = evaluate_segment(
+            DetectionMode.rgb, segment_states=[seg_state(0.8)], has_rgb=True,
+            has_ir=True, frames_since_switch=100,
+        )
+        self.assertEqual(out["mode"], DetectionMode.rgb)
+        self.assertFalse(out["switched"])
+
+    def test_fusion_high_conf_can_downgrade_to_rgb(self):
+        states = [seg_state(0.8), seg_state(0.75), seg_state(0.7)]
+        first = evaluate_segment(
+            DetectionMode.fusion, segment_states=states, has_rgb=True,
+            has_ir=True, frames_since_switch=100,
+        )
+        self.assertEqual(first["candidate"], DetectionMode.rgb)
+        self.assertFalse(first["switched"])
+        second = evaluate_segment(
+            DetectionMode.fusion, segment_states=states, has_rgb=True,
+            has_ir=True, pending_mode=first["pending_mode"],
+            pending_count=first["pending_count"], frames_since_switch=125,
+        )
+        self.assertTrue(second["switched"])
+        self.assertEqual(second["mode"], DetectionMode.rgb)
+
+    def test_fusion_mid_conf_keeps_fusion(self):
+        out = evaluate_segment(
+            DetectionMode.fusion, segment_states=[seg_state(0.5)], has_rgb=True,
+            has_ir=True, frames_since_switch=100,
+        )
+        self.assertEqual(out["mode"], DetectionMode.fusion)
+        self.assertFalse(out["switched"])
+
+    def test_dark_segment_can_select_ir(self):
+        states = [seg_state(0.8, rgb=(20, 10, 10), ir=(100, 45, 150))]
+        out = evaluate_segment(
+            DetectionMode.fusion, segment_states=states, has_rgb=True,
+            has_ir=True, frames_since_switch=100,
+        )
+        self.assertEqual(out["candidate"], DetectionMode.ir)
 
 
 if __name__ == "__main__":

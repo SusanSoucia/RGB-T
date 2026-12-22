@@ -146,9 +146,16 @@ class Settings(BaseSettings):
     # 图像质量统计是慢变量：每 N 帧计算一次，其余帧复用最近一次统计并标注来源帧。
     # 检测置信度/轨迹/入侵仍逐帧实时计算；设为 1 恢复逐帧计算。
     frame_state_image_every: int = 5
-    # 置信度反馈：前 N 帧平均最高检测分低于阈值时，rgb/ir 可升级为 fusion。
-    selector_probe_frames: int = 5
+    # ---- 分段置信度反馈（视频级，每段边界最多评估一次）----
+    # 每 25 帧（1 秒 @25fps）一个决策段
+    selector_segment_frames: int = 25
+    # 切换后至少保持 50 帧，避免抖动
+    selector_min_dwell_frames: int = 50
+    # 低置信度升级 fusion / 高置信度才允许 fusion 降级 RGB
     selector_conf_threshold: float = 0.35
+    selector_conf_high: float = 0.60
+    # 连续多少个段满足候选才允许切换
+    selector_conf_patience: int = 2
 
     # ---- 告警归并（视频场景必须，见 docs/api.md §8.1）----
     # 同一 (media, region) 上，间隔小于该秒数且位置相近的判定并入原告警，

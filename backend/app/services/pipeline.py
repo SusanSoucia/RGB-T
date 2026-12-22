@@ -58,9 +58,8 @@ from app.services.frames import expected_samples, iter_frame_pairs, save_frame_i
 from app.services.imaging import ImageStats
 from app.services.intrusion import bbox_center, region_contains
 from app.services.selector import (
-    ModeDecision,
     decide_mode,
-    refine_mode,
+    evaluate_segment,
     validate_manual_mode,
 )
 
@@ -332,7 +331,6 @@ def _execute(
     task.ref_modality = (
         ReferenceModality.ir if mode == DetectionMode.ir else ReferenceModality.rgb
     )
-    initial_decision = ModeDecision(mode, reason, mode_evidence)
     db.flush()
 
     det_rgb = get_detector("rgb")
@@ -371,12 +369,11 @@ def _execute(
     flush_every = max(1, settings.db_flush_every)
     commit_every = max(1, settings.db_commit_every)
     image_every = max(1, settings.frame_state_image_every)
-    probe_limit = min(
-        max(1, settings.selector_probe_frames),
-        total_est if total_est else max(1, settings.selector_probe_frames),
-    )
-    probe_states: list[dict] = []
-    probe_refined = False
+    segment_frames = max(1, settings.selector_segment_frames)
+    segment_states: list[dict] = []
+    pending_mode = None
+    pending_count = 0
+    last_switch_frame = 0
     last_image_stats: tuple[ImageStats | None, ImageStats | None] = (None, None)
     last_image_source: int | None = None
 
@@ -491,6 +488,7 @@ def _execute(
                 frame_index=fp.frame_index,
                 image_source_frame=last_image_source,
                 image_reused=not compute_image,
+                segment_index=processed // segment_frames,
             )
         new_alerts: list[tuple[Alert, Detection]] = []
         for r, b, row in hits.values():
@@ -520,37 +518,51 @@ def _execute(
             )
         )
 
-        if frame_state is not None and processed < probe_limit:
-            probe_states.append(frame_state)
+        if (
+            frame_state is not None
+            and is_video
+            and task.requested_mode == RequestMode.auto
+        ):
+            segment_states.append(frame_state)
         processed += 1
         task.frames_processed = processed
 
-        # ---------- 置信度反馈：只在前 N 帧后做一次，避免逐帧切换 ----------
+        # ---------- 分段反馈：只在段边界评估，带双阈值 + 滞回 + 最短保持 ----------
         if (
             is_video
             and task.requested_mode == RequestMode.auto
-            and not probe_refined
-            and processed == probe_limit
+            and settings.frame_state_enabled
+            and processed % segment_frames == 0
             and processed < total_est
         ):
-            probe_refined = True
-            refined = refine_mode(
-                initial_decision,
-                probe_states=probe_states,
+            segment_index = processed // segment_frames - 1
+            feedback = evaluate_segment(
+                mode,
+                segment_states=segment_states,
                 has_rgb=has_rgb,
                 has_ir=has_ir,
-                stats_ir=stats_ir,
+                pending_mode=pending_mode,
+                pending_count=pending_count,
+                frames_since_switch=processed - last_switch_frame,
+                segment_index=segment_index,
             )
-            if refined.mode != mode:
-                old_mode = mode
-                mode = refined.mode
+            if feedback["mode"] != mode:
+                mode = feedback["mode"]
                 task.actual_mode = mode
-                if mode == DetectionMode.fusion and old_mode == DetectionMode.ir:
-                    ref_modality = ReferenceModality.rgb
-                    task.ref_modality = ref_modality
+                ref_modality = (
+                    ReferenceModality.ir
+                    if mode == DetectionMode.ir
+                    else ReferenceModality.rgb
+                )
+                task.ref_modality = ref_modality
+                # 模式切换后旧轨迹的几何/来源假设不再成立，重置 tracker，避免误关联。
+                tracker = SimpleTracker() if settings.tracking_enabled else None
+                last_switch_frame = processed
                 task.decision_reason = (
-                    f"{task.decision_reason or ''}；{refined.reason}"
+                    f"{task.decision_reason or ''}；{feedback['reason']}"
                 )[:512]
+            pending_mode = feedback["pending_mode"]
+            pending_count = feedback["pending_count"]
             try:
                 ev_current = (
                     json.loads(task.decision_evidence)
@@ -559,13 +571,12 @@ def _execute(
                 )
             except (TypeError, ValueError):
                 ev_current = {}
-            feedback = refined.evidence.get("confidence_feedback")
-            if feedback is not None:
-                ev_current["confidence_feedback"] = feedback
+            ev_current.setdefault("segments", []).append(feedback["evidence"])
             task.decision_evidence = json.dumps(
                 ev_current, ensure_ascii=False, sort_keys=True
             )
             db.flush()
+            segment_states.clear()
 
         # ---------- 批量落库（不再每帧 flush）----------
         if processed % flush_every == 0:
