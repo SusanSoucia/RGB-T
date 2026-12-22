@@ -377,6 +377,24 @@
   /* ---------------------------------------------------------- 静态图片 */
   if (!isVideo) {
     const still = $('#still');
+    // 图片任务很快，但上传后立刻跳转时可能还没跑完；这里轮询到终态再刷新，
+    // 避免直接请求 /frames/0 得到 404 或停留在空结果。
+    if (task.status === 'pending' || task.status === 'running') {
+      badge.textContent = '图片检测中…';
+      const timer = setInterval(async () => {
+        try {
+          const t = await api(`/detect-tasks/${task.id}`);
+          if (['succeeded', 'failed', 'timeout', 'cancelled'].includes(t.status)) {
+            clearInterval(timer);
+            if (t.status === 'succeeded') location.reload();
+            else toast('图片检测未成功：' + (t.error_message || t.status), true);
+          }
+        } catch {
+          clearInterval(timer);
+        }
+      }, 400);
+      return;
+    }
     const firstIdx = frames.length ? frames[0].frame_index : 0;
     redraw = () => {
       if (still.naturalWidth) renderFrameBoxes(firstIdx, still.naturalWidth, still.naturalHeight);

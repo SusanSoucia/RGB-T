@@ -418,6 +418,20 @@ def _execute(
         if tracker is not None:
             boxes = tracker.update(boxes, fp.ts_ms, fp.frame_index)
 
+        # 单张图片没有时间序列：tracker 第一帧永远是 tentative，若继续套用
+        # “confirmed 才允许告警”，图片任务将永远无法告警。图片按高置信度
+        # 一次性确认（>= track_high_score_confirm），低分仍保持 tentative。
+        if not is_video:
+            for i, b in enumerate(boxes, start=1):
+                confident = b.score >= settings.track_high_score_confirm
+                b.track_id = b.track_id or i
+                b.track_state = "confirmed" if confident else "tentative"
+                b.alert_allowed = confident
+                b.track_score = round(
+                    b.score if confident else b.score * settings.track_tentative_score_scale,
+                    4,
+                )
+
         # ---------- 参考图（仅告警快照/图片任务需要落盘）----------
         ref_img = fp.ir if mode == DetectionMode.ir else fp.rgb
         if ref_img is None:
