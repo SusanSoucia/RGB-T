@@ -57,7 +57,12 @@ from app.services.frame_state import build_frame_state
 from app.services.frames import expected_samples, iter_frame_pairs, save_frame_image
 from app.services.imaging import ImageStats
 from app.services.intrusion import bbox_center, region_contains
-from app.services.selector import decide_mode, validate_manual_mode
+from app.services.selector import (
+    ModeDecision,
+    decide_mode,
+    refine_mode,
+    validate_manual_mode,
+)
 
 
 def _now() -> datetime:
@@ -327,6 +332,7 @@ def _execute(
     task.ref_modality = (
         ReferenceModality.ir if mode == DetectionMode.ir else ReferenceModality.rgb
     )
+    initial_decision = ModeDecision(mode, reason, mode_evidence)
     db.flush()
 
     det_rgb = get_detector("rgb")
@@ -364,6 +370,15 @@ def _execute(
     )
     flush_every = max(1, settings.db_flush_every)
     commit_every = max(1, settings.db_commit_every)
+    image_every = max(1, settings.frame_state_image_every)
+    probe_limit = min(
+        max(1, settings.selector_probe_frames),
+        total_est if total_est else max(1, settings.selector_probe_frames),
+    )
+    probe_states: list[dict] = []
+    probe_refined = False
+    last_image_stats: tuple[ImageStats | None, ImageStats | None] = (None, None)
+    last_image_source: int | None = None
 
     stop_reason: str | None = None
     for fp in itertools.chain(samples, frames_iter):
@@ -458,19 +473,24 @@ def _execute(
         now = _now()
         frame_state = None
         if settings.frame_state_enabled:
+            compute_image = (processed % image_every == 0) or (last_image_source is None)
+            if compute_image:
+                last_image_stats = (
+                    ImageStats.from_bgr(fp.rgb) if fp.rgb is not None else None,
+                    ImageStats.from_bgr(fp.ir) if fp.ir is not None else None,
+                )
+                last_image_source = fp.frame_index
             frame_state = build_frame_state(
                 mode=mode,
-                image_rgb=(
-                    ImageStats.from_bgr(fp.rgb) if fp.rgb is not None else None
-                ),
-                image_ir=(
-                    ImageStats.from_bgr(fp.ir) if fp.ir is not None else None
-                ),
+                image_rgb=last_image_stats[0],
+                image_ir=last_image_stats[1],
                 output_boxes=boxes,
                 rgb_raw_boxes=rgb_raw_boxes,
                 ir_raw_boxes=ir_raw_boxes,
                 hits=hits,
                 frame_index=fp.frame_index,
+                image_source_frame=last_image_source,
+                image_reused=not compute_image,
             )
         new_alerts: list[tuple[Alert, Detection]] = []
         for r, b, row in hits.values():
@@ -500,8 +520,52 @@ def _execute(
             )
         )
 
+        if frame_state is not None and processed < probe_limit:
+            probe_states.append(frame_state)
         processed += 1
         task.frames_processed = processed
+
+        # ---------- 置信度反馈：只在前 N 帧后做一次，避免逐帧切换 ----------
+        if (
+            is_video
+            and task.requested_mode == RequestMode.auto
+            and not probe_refined
+            and processed == probe_limit
+            and processed < total_est
+        ):
+            probe_refined = True
+            refined = refine_mode(
+                initial_decision,
+                probe_states=probe_states,
+                has_rgb=has_rgb,
+                has_ir=has_ir,
+                stats_ir=stats_ir,
+            )
+            if refined.mode != mode:
+                old_mode = mode
+                mode = refined.mode
+                task.actual_mode = mode
+                if mode == DetectionMode.fusion and old_mode == DetectionMode.ir:
+                    ref_modality = ReferenceModality.rgb
+                    task.ref_modality = ref_modality
+                task.decision_reason = (
+                    f"{task.decision_reason or ''}；{refined.reason}"
+                )[:512]
+            try:
+                ev_current = (
+                    json.loads(task.decision_evidence)
+                    if task.decision_evidence
+                    else {}
+                )
+            except (TypeError, ValueError):
+                ev_current = {}
+            feedback = refined.evidence.get("confidence_feedback")
+            if feedback is not None:
+                ev_current["confidence_feedback"] = feedback
+            task.decision_evidence = json.dumps(
+                ev_current, ensure_ascii=False, sort_keys=True
+            )
+            db.flush()
 
         # ---------- 批量落库（不再每帧 flush）----------
         if processed % flush_every == 0:

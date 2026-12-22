@@ -57,6 +57,8 @@ def build_frame_state(
     ir_raw_boxes=(),
     hits: dict | None = None,
     frame_index: int | None = None,
+    image_source_frame: int | None = None,
+    image_reused: bool = False,
 ) -> dict:
     """构造一帧的 state JSON。
 
@@ -78,6 +80,8 @@ def build_frame_state(
     return {
         "version": 1,
         "frame_index": frame_index,
+        "image_source_frame": image_source_frame,
+        "image_reused": bool(image_reused),
         "mode": mode_value or mode.value,
         "image": {
             "rgb": _image_stats(image_rgb),

@@ -143,6 +143,12 @@ class Settings(BaseSettings):
     # 逐帧保存光照/图像质量/检测置信度/轨迹/入侵状态到 frame_results.state（JSON）。
     # 为 false 时只保留原有 frame_results 字段，用于极端性能场景。
     frame_state_enabled: bool = True
+    # 图像质量统计是慢变量：每 N 帧计算一次，其余帧复用最近一次统计并标注来源帧。
+    # 检测置信度/轨迹/入侵仍逐帧实时计算；设为 1 恢复逐帧计算。
+    frame_state_image_every: int = 5
+    # 置信度反馈：前 N 帧平均最高检测分低于阈值时，rgb/ir 可升级为 fusion。
+    selector_probe_frames: int = 5
+    selector_conf_threshold: float = 0.35
 
     # ---- 告警归并（视频场景必须，见 docs/api.md §8.1）----
     # 同一 (media, region) 上，间隔小于该秒数且位置相近的判定并入原告警，

@@ -4,7 +4,13 @@ import unittest
 
 from app.models.enums import DetectionMode
 from app.services.imaging import ImageStats
-from app.services.selector import decide_mode, validate_manual_mode
+from app.services.selector import (
+    ModeDecision,
+    decide_mode,
+    probe_confidence,
+    refine_mode,
+    validate_manual_mode,
+)
 
 
 def stats(brightness=120.0, contrast=30.0, sharpness=120.0):
@@ -127,6 +133,79 @@ class ManualModeTests(unittest.TestCase):
         validate_manual_mode(DetectionMode.rgb, has_rgb=True, has_ir=False)
         validate_manual_mode(DetectionMode.ir, has_rgb=True, has_ir=True)
         validate_manual_mode(DetectionMode.fusion, has_rgb=True, has_ir=True)
+
+
+def probe(max_score):
+    return {"detection": {"output": {"max": max_score}}}
+
+
+class ConfidenceFeedbackTests(unittest.TestCase):
+    def test_probe_confidence(self):
+        c = probe_confidence([probe(0.2), probe(None), probe(0.6)])
+        self.assertEqual(c["frames"], 3)
+        self.assertEqual(c["mean_max_score"], 0.2667)
+        self.assertEqual(c["max_score"], 0.6)
+        self.assertEqual(c["box_frames"], 2)
+
+    def test_low_conf_rgb_upgrades_to_fusion(self):
+        d = ModeDecision(DetectionMode.rgb, "quality ok", {})
+        out = refine_mode(
+            d,
+            probe_states=[probe(0.1), probe(0.2), probe(0.15)],
+            has_rgb=True,
+            has_ir=True,
+            stats_ir=stats(contrast=45, sharpness=150),
+        )
+        self.assertEqual(out.mode, DetectionMode.fusion)
+        self.assertTrue(out.evidence["confidence_feedback"]["switched"])
+        self.assertEqual(out.evidence["confidence_feedback"]["from"], "rgb")
+
+    def test_high_conf_rgb_stays(self):
+        d = ModeDecision(DetectionMode.rgb, "quality ok", {})
+        out = refine_mode(
+            d,
+            probe_states=[probe(0.7), probe(0.6), probe(0.65)],
+            has_rgb=True,
+            has_ir=True,
+            stats_ir=stats(contrast=45, sharpness=150),
+        )
+        self.assertEqual(out.mode, DetectionMode.rgb)
+        self.assertFalse(out.evidence["confidence_feedback"]["switched"])
+
+    def test_low_conf_rgb_with_bad_ir_stays(self):
+        d = ModeDecision(DetectionMode.rgb, "quality ok", {})
+        out = refine_mode(
+            d,
+            probe_states=[probe(0.1), probe(0.2)],
+            has_rgb=True,
+            has_ir=True,
+            stats_ir=stats(contrast=3, sharpness=1),
+        )
+        self.assertEqual(out.mode, DetectionMode.rgb)
+        self.assertFalse(out.evidence["confidence_feedback"]["switched"])
+
+    def test_low_conf_ir_upgrades_to_fusion(self):
+        d = ModeDecision(DetectionMode.ir, "dark", {})
+        out = refine_mode(
+            d,
+            probe_states=[probe(0.1)],
+            has_rgb=True,
+            has_ir=True,
+            stats_ir=stats(contrast=45, sharpness=150),
+        )
+        self.assertEqual(out.mode, DetectionMode.fusion)
+
+    def test_fusion_stays(self):
+        d = ModeDecision(DetectionMode.fusion, "initial fusion", {})
+        out = refine_mode(
+            d,
+            probe_states=[probe(0.1)],
+            has_rgb=True,
+            has_ir=True,
+            stats_ir=stats(contrast=45, sharpness=150),
+        )
+        self.assertEqual(out.mode, DetectionMode.fusion)
+        self.assertFalse(out.evidence["confidence_feedback"]["switched"])
 
 
 if __name__ == "__main__":

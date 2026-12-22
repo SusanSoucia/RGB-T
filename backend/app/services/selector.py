@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 from app.core.config import settings
@@ -132,6 +133,100 @@ def decide_mode(
         DetectionMode.rgb,
         f"光照与质量正常（亮度={stats_rgb.brightness:.1f}，"
         f"对比度={stats_rgb.contrast:.1f}，清晰度={stats_rgb.sharpness:.0f}），使用可见光",
+        ev,
+    )
+
+
+def probe_confidence(probe_states: list[dict]) -> dict:
+    """从逐帧 state 汇总前 N 帧的检测置信度。
+
+    只看最终 output 的每帧最高分；没有框记为 0 分。
+    """
+    scores: list[float] = []
+    box_frames = 0
+    for st in probe_states or []:
+        out = ((st or {}).get("detection") or {}).get("output") or {}
+        mx = out.get("max")
+        if mx is None:
+            scores.append(0.0)
+            continue
+        value = float(mx)
+        scores.append(value)
+        if value > 0:
+            box_frames += 1
+    mean = sum(scores) / len(scores) if scores else 0.0
+    return {
+        "frames": len(scores),
+        "mean_max_score": round(mean, 4),
+        "max_score": round(max(scores), 4) if scores else None,
+        "box_frames": box_frames,
+    }
+
+
+def refine_mode(
+    decision: ModeDecision,
+    *,
+    probe_states: list[dict],
+    has_rgb: bool,
+    has_ir: bool,
+    stats_ir: ImageStats | None = None,
+    threshold: float | None = None,
+) -> ModeDecision:
+    """用前 N 帧的检测置信度做一次视频级反馈。
+
+    只允许「单模态 → fusion」升级，不逐帧抖动：
+      * 初始 rgb / ir 的平均最高检测分 < 阈值，且 RGB/IR 都存在 → fusion；
+      * 初始 rgb 但 IR 质量不足 → 保持 rgb；
+      * 初始已经是 fusion → 保持；
+      * 手动模式由调用方跳过本函数。
+    """
+    conf_th = settings.selector_conf_threshold if threshold is None else threshold
+    conf = probe_confidence(probe_states)
+    feedback: dict = {**conf, "threshold": conf_th, "switched": False}
+
+    if decision.mode == DetectionMode.fusion:
+        feedback["note"] = "初始已是 fusion，保持"
+        ev = copy.deepcopy(decision.evidence)
+        ev["confidence_feedback"] = feedback
+        return ModeDecision(decision.mode, decision.reason, ev)
+
+    if not (has_rgb and has_ir):
+        feedback["note"] = "缺少双模态输入，无法升级 fusion"
+        ev = copy.deepcopy(decision.evidence)
+        ev["confidence_feedback"] = feedback
+        return ModeDecision(decision.mode, decision.reason, ev)
+
+    if conf["frames"] == 0 or conf["mean_max_score"] >= conf_th:
+        feedback["note"] = "前 N 帧置信度足够，保持初始模式"
+        ev = copy.deepcopy(decision.evidence)
+        ev["confidence_feedback"] = feedback
+        return ModeDecision(decision.mode, decision.reason, ev)
+
+    # rgb → fusion：IR 必须可用（拿不到 IR 统计时保留旧行为，不阻断）。
+    if decision.mode == DetectionMode.rgb and stats_ir is not None:
+        ir_ok = (
+            stats_ir.contrast >= settings.selector_ir_min_contrast
+            and stats_ir.sharpness >= settings.selector_ir_min_sharpness
+        )
+        if not ir_ok:
+            feedback["note"] = "RGB 置信度低，但 IR 对比度/清晰度不足，保持 RGB"
+            ev = copy.deepcopy(decision.evidence)
+            ev["confidence_feedback"] = feedback
+            return ModeDecision(decision.mode, decision.reason, ev)
+
+    feedback["switched"] = True
+    feedback["from"] = decision.mode.value
+    feedback["to"] = DetectionMode.fusion.value
+    feedback["note"] = (
+        f"前 {conf['frames']} 帧平均最高检测分 {conf['mean_max_score']:.3f} "
+        f"< {conf_th:.2f}，单模态置信度不足，升级 fusion"
+    )
+    ev = copy.deepcopy(decision.evidence)
+    ev["confidence_feedback"] = feedback
+    return ModeDecision(
+        DetectionMode.fusion,
+        f"前 {conf['frames']} 帧平均最高检测分 {conf['mean_max_score']:.3f} "
+        f"< {conf_th:.2f}，自动升级为双模态协同",
         ev,
     )
 
