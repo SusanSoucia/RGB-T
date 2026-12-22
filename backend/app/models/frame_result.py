@@ -40,6 +40,7 @@ from sqlalchemy import (
     Double,
     ForeignKey,
     Integer,
+    JSON,
     String,
     UniqueConstraint,
     text,
@@ -83,6 +84,10 @@ class FrameResult(Base):
 
     # 该帧推理耗时（毫秒），用于报告里的每帧耗时统计（需求 §3.2.2）
     inference_ms: Mapped[int | None] = mapped_column(Integer)
+
+    # 逐帧状态快照（JSON）：mode、RGB/IR 图像质量、检测置信度、轨迹统计、入侵命中。
+    # 旧记录为 NULL；不影响既有字段。
+    state: Mapped[dict | None] = mapped_column(JSON)
 
     # 留档截图路径（一般只对侵入帧生成，控体积）
     snapshot_path: Mapped[str | None] = mapped_column(String(512))

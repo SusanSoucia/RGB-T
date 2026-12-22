@@ -84,6 +84,7 @@ class FrameOut(BaseModel):
     max_score: float | None = None
     inference_ms: int | None = None
     has_image: bool = Field(default=False, description="该帧是否已落盘，前端据此取图")
+    state: dict | None = None
 
 
 class DetectionOut(BaseModel):

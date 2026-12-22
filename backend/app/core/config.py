@@ -140,6 +140,9 @@ class Settings(BaseSettings):
     selector_ir_min_sharpness: float = 4.0
     # 自动模式取前 N 帧统计的中位数（视频默认 5；图片恒为 1），避免首帧黑屏/转场误判。
     selector_sample_frames: int = 5
+    # 逐帧保存光照/图像质量/检测置信度/轨迹/入侵状态到 frame_results.state（JSON）。
+    # 为 false 时只保留原有 frame_results 字段，用于极端性能场景。
+    frame_state_enabled: bool = True
 
     # ---- 告警归并（视频场景必须，见 docs/api.md §8.1）----
     # 同一 (media, region) 上，间隔小于该秒数且位置相近的判定并入原告警，

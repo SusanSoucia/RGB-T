@@ -53,6 +53,7 @@ from app.services.detector import Box, get_detector
 from app.services.fusion import FusionConfig, fuse_boxes
 from app.services.tracker import SimpleTracker
 from app.services.events import bus
+from app.services.frame_state import build_frame_state
 from app.services.frames import expected_samples, iter_frame_pairs, save_frame_image
 from app.services.imaging import ImageStats
 from app.services.intrusion import bbox_center, region_contains
@@ -374,14 +375,18 @@ def _execute(
         # ---------- 检测：全图检测（ROI 已排除）----------
         t_inf = time.perf_counter()
         boxes: list[Box] = []
+        rgb_raw_boxes: list[Box] = []
+        ir_raw_boxes: list[Box] = []
         if mode == DetectionMode.rgb:
             if fp.rgb is not None:
                 boxes = det_rgb.detect(fp.rgb, "rgb", fp.frame_index)
             boxes = [b for b in boxes if b.score >= settings.default_confidence]
+            rgb_raw_boxes = boxes
         elif mode == DetectionMode.ir:
             if fp.ir is not None and det_ir is not None:
                 boxes = det_ir.detect(fp.ir, "ir", fp.frame_index)
             boxes = [b for b in boxes if b.score >= settings.default_confidence]
+            ir_raw_boxes = boxes
         else:  # fusion：两路各测一遍，再做弱对齐感知的结果级融合
             b_rgb = det_rgb.detect(fp.rgb, "rgb", fp.frame_index) if fp.rgb is not None else []
             b_ir = (
@@ -389,6 +394,8 @@ def _execute(
                 if (fp.ir is not None and det_ir is not None)
                 else []
             )
+            rgb_raw_boxes = b_rgb
+            ir_raw_boxes = b_ir
             boxes = fuse_boxes(b_rgb, b_ir, fusion_cfg)
 
         infer_ms = int((time.perf_counter() - t_inf) * 1000)
@@ -449,6 +456,22 @@ def _execute(
         # 告警要引用 detection.id，但**只有新建告警**才需要；归并路径完全在内存里完成，
         # 所以绝大多数帧不再产生 flush，批量提交才真正生效。
         now = _now()
+        frame_state = None
+        if settings.frame_state_enabled:
+            frame_state = build_frame_state(
+                mode=mode,
+                image_rgb=(
+                    ImageStats.from_bgr(fp.rgb) if fp.rgb is not None else None
+                ),
+                image_ir=(
+                    ImageStats.from_bgr(fp.ir) if fp.ir is not None else None
+                ),
+                output_boxes=boxes,
+                rgb_raw_boxes=rgb_raw_boxes,
+                ir_raw_boxes=ir_raw_boxes,
+                hits=hits,
+                frame_index=fp.frame_index,
+            )
         new_alerts: list[tuple[Alert, Detection]] = []
         for r, b, row in hits.values():
             created = _upsert_alert(
@@ -472,6 +495,7 @@ def _execute(
                 intrusion_count=len(hits),
                 max_score=max((b.score for b in boxes), default=None),
                 inference_ms=infer_ms,
+                state=frame_state,
                 snapshot_path=snapshot_rel,
             )
         )
@@ -497,6 +521,7 @@ def _execute(
             "region_ids": list(hits.keys()),
             "inference_ms": infer_ms,
             "has_image": snapshot_rel is not None,
+            "state": frame_state,
             "boxes": [
                 {
                     "x1": b.x1, "y1": b.y1, "x2": b.x2, "y2": b.y2,
