@@ -2,8 +2,8 @@
 
 日期：2026-12-22  
 基线：`main` / `origin/main` = `59b694f`  
-最新本地提交：`aab62ec`（feature/predictive-roi-tracking）  
-远端最新：`7190220`（本次推送前；网络恢复后以 `git ls-remote` 为准）  
+最新提交：`487ff28`（feature/predictive-roi-tracking，含本文档；代码最新 `aab62ec`）  
+远端最新：`487ff28`（已推送到 origin/feature/predictive-roi-tracking）  
 安全约束：**没有改 main，也没有推送 main。改动只在 feature 分支。**
 
 > 本文是 **累计交接**，覆盖从 main 到最新版的全部改动，**不是只列今天新增的两个提交**。  
@@ -337,9 +337,9 @@ backend unittest：41 个通过
 - 演示区域需覆盖目标；当前任务 195/198 有区域 41/42；
 - 视频 176/旧素材原始帧存在单帧亮度异常（AVID 源图也有），不是播放器/检测造成。
 
-## 8. 离线交付（如果 GitHub 不可达）
+## 8. 离线交付（备用）
 
-本次若网络问题导致分支推送失败，可使用工作区根目录的全量 patch/bundle：
+本次已通过本地代理把 feature 分支推到 `487ff28`；如果你端 GitHub 无法访问，仍可使用工作区根目录的全量 patch/bundle：
 
 ```text
 handoff-2026-12-22-main-to-latest.patch
