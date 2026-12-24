@@ -34,7 +34,7 @@
         AUTH.token = data.access_token;
         AUTH.user = data.user;
         localStorage.setItem('token', AUTH.token);
-        location.replace('tasks.html');
+        location.replace('home.html');
         return;
       } catch {
         // 自动登录失败不阻断：退回手动登录页

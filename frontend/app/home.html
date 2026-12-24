@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>反无人机检测与预警系统</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body class="home-page">
+
+  <!-- 顶部固定导航：点击平滑滚动到对应 section -->
+  <header class="home-nav">
+    <div class="brand"><span class="logo">◤◢</span><span>反无人机检测与预警系统</span></div>
+    <nav class="home-nav-links">
+      <a href="#secUpload" data-target="secUpload" class="active">上传素材</a>
+      <a href="#secAlerts" data-target="secAlerts">报警情况</a>
+      <a href="#secTasks" data-target="secTasks">检测任务</a>
+    </nav>
+    <div class="home-nav-right">
+      <span class="who" id="who"></span>
+      <button class="btn ghost sm" id="btnLogout">退出</button>
+    </div>
+  </header>
+
+  <main class="home-main">
+
+    <!-- ============ ① 上传素材 + 划定警戒区域 ============ -->
+    <section id="secUpload" class="home-section">
+      <div class="section-head">
+        <span class="section-no">01</span>
+        <div>
+          <h2>上传素材并划定警戒区域</h2>
+          <p class="section-sub">上传视频/图片，拖拽或输入百分比划定警戒区域，再发起检测</p>
+        </div>
+      </div>
+
+      <div class="upload-grid">
+        <div class="upload-steps">
+          <div class="card">
+            <h2>选择文件</h2>
+            <label class="fld">可见光视频或图片</label>
+            <input type="file" id="fileRgb" accept="video/*,image/*" />
+            <p class="muted-small" style="margin:6px 0 0">
+              选完文件会<b>立刻</b>用本地首帧做预览，不必等上传完成就能画框。
+            </p>
+            <label class="fld">红外文件（可选，成对才会用 T / 融合模式）</label>
+            <input type="file" id="fileIr" accept="video/*,image/*" />
+            <div class="row-btns">
+              <button class="btn primary" id="btnUpload">上传</button>
+            </div>
+            <div id="uploadMsg"></div>
+          </div>
+
+          <div class="card" id="cardRegion" style="display:none">
+            <h2>划定警戒区域</h2>
+            <p class="muted-small" style="margin:0 0 8px">
+              ① 在右侧画面上<b>按住左键拖出矩形</b>；② 或在下面填<b>百分比</b>后按回车（Ctrl/⌘+回车 = 直接保存）。
+            </p>
+            <div class="rect-inputs">
+              <label>左 X <input id="rx" type="number" min="0" max="100" step="0.1" value="10" /> %</label>
+              <label>上 Y <input id="ry" type="number" min="0" max="100" step="0.1" value="10" /> %</label>
+              <label>宽 W <input id="rw" type="number" min="0.5" max="100" step="0.1" value="40" /> %</label>
+              <label>高 H <input id="rh" type="number" min="0.5" max="100" step="0.1" value="40" /> %</label>
+              <button class="btn sm" id="btnApplyNums">应用到画面</button>
+            </div>
+            <div class="row-btns">
+              <button class="btn primary" id="btnSaveRegion" disabled>保存区域</button>
+              <button class="btn" id="btnClearDrag" disabled>清除本次框选</button>
+            </div>
+            <div id="regionList" class="muted-small" style="margin-top:10px">尚未创建区域</div>
+          </div>
+
+          <div class="card" id="cardDetect" style="display:none">
+            <h2>开始检测</h2>
+            <label class="fld">检测模式</label>
+            <select id="mode" class="sel" style="width:100%">
+              <option value="auto">auto —— 自适应选择（推荐）</option>
+              <option value="rgb">rgb —— 仅可见光</option>
+              <option value="ir">ir —— 仅热红外</option>
+              <option value="fusion">fusion —— 双模态结果级融合</option>
+            </select>
+            <div class="row-btns">
+              <button class="btn primary" id="btnDetect">开始检测</button>
+            </div>
+            <div id="detectMsg"></div>
+            <p class="muted-small" style="margin:10px 0 0">
+              没有区域也可以检测，但不会产生区域侵入告警。
+            </p>
+          </div>
+        </div>
+
+        <div class="upload-preview-wrap">
+          <div class="card upload-preview">
+            <div class="canvas-box">
+              <canvas id="stage" width="960" height="540"></canvas>
+            </div>
+            <div class="hint-line" id="stageHint">选择文件后这里立刻显示首帧，可拖拽画框或输入百分比。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ ② 报警情况 ============ -->
+    <section id="secAlerts" class="home-section">
+      <div class="section-head">
+        <span class="section-no">02</span>
+        <div>
+          <h2>报警情况</h2>
+          <p class="section-sub">查看与确认历史报警，点击卡片跳转到对应任务详情</p>
+        </div>
+        <div class="section-tools">
+          <select id="alertFilter" class="sel">
+            <option value="">全部状态</option>
+            <option value="unconfirmed">未确认</option>
+            <option value="confirmed">已确认</option>
+          </select>
+          <button class="btn sm" id="refreshAlerts">刷新</button>
+        </div>
+      </div>
+      <div id="alertsBox"><div class="card"><div class="empty">加载中…</div></div></div>
+    </section>
+
+    <!-- ============ ③ 检测任务 ============ -->
+    <section id="secTasks" class="home-section">
+      <div class="section-head">
+        <span class="section-no">03</span>
+        <div>
+          <h2>检测任务</h2>
+          <p class="section-sub">查询 / 重试 / 删除检测任务，双击任意行查看详情</p>
+        </div>
+        <div class="section-tools">
+          <button class="btn sm" id="refreshTasks">刷新</button>
+          <button class="btn sm danger" id="bulkDelete" disabled>删除选中</button>
+        </div>
+      </div>
+
+      <div class="card filters">
+        <label>状态
+          <select id="fStatus">
+            <option value="">全部</option>
+            <option value="pending">排队中</option>
+            <option value="running">执行中</option>
+            <option value="succeeded">成功</option>
+            <option value="failed">失败</option>
+            <option value="timeout">超时</option>
+          </select>
+        </label>
+        <label>模式
+          <select id="fMode">
+            <option value="">全部</option>
+            <option value="auto">自动</option>
+            <option value="rgb">可见光</option>
+            <option value="ir">热红外</option>
+            <option value="fusion">双模态</option>
+          </select>
+        </label>
+        <label>媒体关键字
+          <input id="fQ" type="text" placeholder="文件名包含…" maxlength="100" />
+        </label>
+        <label>创建时间
+          <input id="fFrom" type="date" /> ~ <input id="fTo" type="date" />
+        </label>
+        <button class="btn sm primary" id="btnSearch">查询</button>
+        <button class="btn sm" id="btnReset">重置</button>
+      </div>
+
+      <div class="card" style="padding:0">
+        <div id="tasksBox"><div class="empty">加载中…</div></div>
+      </div>
+      <p class="page-tip">
+        双击任意一行查看检测详情；勾选或右键可批量删除。<br />
+        删除会同时清理媒体文件（原始视频 + 抽帧图）与检测结果；同一媒体若还有其它任务，则保留视频。
+      </p>
+    </section>
+
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="config.js?v=20261224a"></script>
+  <script src="common.js?v=20261224a"></script>
+  <script src="pages/home.js?v=20261224a"></script>
+</body>
+</html>

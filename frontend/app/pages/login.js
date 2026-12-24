@@ -27,7 +27,7 @@
       AUTH.token = data.access_token;
       AUTH.user = data.user;
       localStorage.setItem('token', AUTH.token);
-      location.replace('tasks.html');
+      location.replace('home.html');
     } catch (err) {
       const msg = err.code === 'AUTH_ACCOUNT_DISABLED'
         ? '账户已被禁用，请联系管理员。'

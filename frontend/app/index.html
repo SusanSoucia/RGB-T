@@ -7,7 +7,7 @@
   // 入口页：只做一次跳转。已登录进业务页，否则去登录页。
   (function () {
     var token = localStorage.getItem('token');
-    location.replace(token ? 'tasks.html' : 'login.html');
+    location.replace(token ? 'home.html' : 'login.html');
   })();
 </script>
 </head>

@@ -16,7 +16,7 @@
 
 html, body {
   margin: 0;
-  height: 100%;
+  min-height: 100vh;
   background: var(--bg);
   color: var(--fg);
   font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -531,3 +531,371 @@ canvas#stage {
   width: 72px; padding: 5px 6px; border: 1px solid var(--bd);
   border-radius: 6px; font-size: 12px; color: var(--fg); background: #fff;
 }
+
+/* ================================================================
+   登录 / 注册页：全屏背景 + 磨砂玻璃卡片 + 渐入动画
+   - 背景图：assets/bg.jpg（建议 ≥1920×1080，直接覆盖该文件即可换图）
+   - 整体明暗：改下面 scrim 的 rgba 最后一档（0.30，越大越暗）
+   - 磨砂强度：改 backdrop-filter 的 blur(16px)，越大越糊
+   ================================================================ */
+body.auth-page {
+  /* 背景直接画在 body 上（不经过伪元素/z-index，任何浏览器都稳定显示） */
+  background:
+    linear-gradient(rgba(9, 15, 27, 0.30), rgba(9, 15, 27, 0.30)),
+    url("assets/bg.jpg") center / cover no-repeat fixed;
+  background-color: #0a0f18; /* 图片加载中/失败时的底色 */
+  color: #eef2f7;
+}
+
+body.auth-page .auth-wrap {
+  min-height: 100vh;
+  /* 卡片放到屏幕右侧（垂直居中），右边留白参考大疆官网布局 */
+  place-items: center end;
+  padding: 24px clamp(24px, 10vw, 200px) 24px 24px;
+}
+/* 窄屏时回到居中，避免卡片贴边 */
+@media (max-width: 900px) {
+  body.auth-page .auth-wrap { place-items: center; padding: 24px; }
+}
+
+/* 磨砂玻璃卡片：半透明 + backdrop 模糊，卡片渐入时模糊区域同步浮现 */
+body.auth-page .auth-card {
+  width: 480px;
+  max-width: calc(100vw - 48px);
+  background: rgba(13, 20, 32, 0.40);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  padding: 36px 36px 28px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38);
+  color: #f2f5f9;
+  opacity: 0;
+  transform: translateY(28px) scale(0.98);
+  animation: authCardIn 0.9s cubic-bezier(0.22, 0.9, 0.28, 1) 0.3s both;
+}
+@keyframes authCardIn {
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 卡片内文字：白色系 + 阴影，保证与背景的区分度；整体字号放大 */
+body.auth-page .auth-card h1 {
+  color: #fff;
+  font-size: 32px;
+  margin: 0 0 6px;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 14px rgba(0, 0, 0, 0.45);
+}
+body.auth-page .auth-card .sub {
+  color: rgba(226, 232, 240, 0.75);
+  font-size: 14px;
+  margin: 0 0 24px;
+}
+body.auth-page .auth-card label.fld {
+  color: rgba(226, 232, 240, 0.85);
+  font-size: 14px;
+  margin: 16px 0 6px;
+}
+body.auth-page .auth-card .auth-brand {
+  color: rgba(226, 232, 240, 0.82);
+  font-size: 15px;
+  margin-bottom: 22px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+body.auth-page .auth-card .auth-brand .logo { color: #6ea8ff; font-size: 19px; }
+body.auth-page .auth-card .auth-foot {
+  color: rgba(226, 232, 240, 0.8);
+  font-size: 14px;
+  margin-top: 20px;
+}
+body.auth-page .auth-card .auth-foot .btn.sm {
+  padding: 5px 12px;
+  font-size: 13px;
+}
+
+/* 输入框：玻璃质感 */
+body.auth-page .auth-card input[type="text"],
+body.auth-page .auth-card input[type="password"] {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 10px;
+  color: #fff;
+  font-size: 16px;
+  padding: 12px 14px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+body.auth-page .auth-card input::placeholder { color: rgba(226, 232, 240, 0.48); }
+body.auth-page .auth-card input:focus {
+  border-color: #6ea8ff;
+  background: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 0 0 3px rgba(110, 168, 255, 0.25);
+}
+/* Chrome 自动填充：避免黄底/白底破坏玻璃质感 */
+body.auth-page .auth-card input:-webkit-autofill,
+body.auth-page .auth-card input:-webkit-autofill:hover,
+body.auth-page .auth-card input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px rgba(30, 41, 59, 0.92) inset;
+  -webkit-text-fill-color: #fff;
+  caret-color: #fff;
+  transition: background-color 9999s ease-out;
+}
+
+/* 按钮 */
+body.auth-page .auth-card .btn.primary {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  border-color: rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  padding: 12px 14px;
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+}
+body.auth-page .auth-card .btn.primary:hover { filter: brightness(1.12); }
+body.auth-page .auth-card .btn.sm {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #dbe6f5;
+}
+body.auth-page .auth-card .btn.sm:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+/* 错误 / 成功提示：半透明红绿（只作用于登录注册页，不影响上传页） */
+body.auth-page .form-err {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fecdd3;
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  font-size: 13px;
+}
+body.auth-page .form-ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #bbf7d0;
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  font-size: 13px;
+}
+
+/* 减少动态效果偏好：直接显示最终状态 */
+@media (prefers-reduced-motion: reduce) {
+  body.auth-page .auth-card { animation: none; opacity: 1; transform: none; }
+}
+
+/* ================================================================
+   首页（单页整合）：固定顶部导航 + 三段式滚动
+   ================================================================ */
+
+.home-nav {
+  position: fixed; top: 0; left: 0; right: 0; height: 58px;
+  display: flex; align-items: center; gap: 20px; padding: 0 20px;
+  background: rgba(17, 22, 29, 0.96);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  color: #e7ecf2; z-index: 100;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.home-nav .brand { color: #e7ecf2; }
+.home-nav-links { display: flex; gap: 4px; flex: 1; justify-content: center; }
+.home-nav-links a {
+  color: #a9b4c2; padding: 8px 18px; border-radius: 8px; font-size: 14px;
+  text-decoration: none; transition: .15s;
+}
+.home-nav-links a:hover { color: #fff; background: #1c242e; }
+.home-nav-links a.active { color: #fff; background: #22303f; }
+.home-nav-right { display: flex; align-items: center; gap: 10px; }
+
+.home-main { max-width: 1240px; margin: 0 auto; padding: 82px 20px 90px; }
+.home-section { margin-bottom: 34px; scroll-margin-top: 76px; }
+
+.section-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.section-head .spacer { flex: 1; }
+.section-no {
+  flex: none; width: 34px; height: 34px; border-radius: 10px;
+  display: grid; place-items: center; background: var(--pri); color: #fff;
+  font-weight: 700; font-size: 15px;
+}
+.section-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.section-sub { margin: 1px 0 0; font-size: 12px; color: var(--mut); }
+
+/* 任务列表：加载状态与无限滚动提示 */
+.list-status { padding: 10px 14px; border-top: 1px solid var(--bd); font-size: 12px; color: var(--mut); }
+.load-more { padding: 14px; text-align: center; font-size: 12px; color: var(--mut); }
+
+/* ================================================================
+   全站背景：复用登录页的背景图（固定铺满视口，不随滚动）
+   —— 背景挂 body + background-attachment:fixed（标准写法）
+   —— 关键：html/body 不再设 height:100%，让 body 随内容撑满整页，
+      否则固定背景会被 body 的 100% 高度裁剪，出现"滚到底才完整显示"
+   —— 登录/注册页由 body.auth-page 的更高优先级背景接管，不受影响
+   ================================================================ */
+html { background: #0d1117; }
+body {
+  background:
+    linear-gradient(rgba(9, 15, 27, 0.30), rgba(9, 15, 27, 0.30)),
+    url("assets/bg.jpg") center / cover no-repeat fixed;
+  background-color: #0d1117;
+}
+
+/* ================================================================
+   首页：浅色磨砂玻璃卡片 + 分区从上到下依次渐入 + 分区文字改色
+   ================================================================ */
+body.home-page .card,
+body.home-page .thumb-card {
+  background: rgba(255, 255, 255, 0.82);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+}
+
+/* 分区从上到下依次出现 */
+.home-section {
+  opacity: 0;
+  animation: homeSectionIn 0.7s cubic-bezier(0.22, 0.9, 0.28, 1) both;
+}
+@keyframes homeSectionIn {
+  from { opacity: 0; transform: translateY(26px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.home-section:nth-of-type(1) { animation-delay: 0.10s; }
+.home-section:nth-of-type(2) { animation-delay: 0.35s; }
+.home-section:nth-of-type(3) { animation-delay: 0.60s; }
+
+/* 分区标题/副标题/底部提示：改浅色，在深色背景上清晰可读 */
+.home-page .section-head h2 {
+  color: #fff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+.home-page .section-sub { color: #d7dee7; }
+.home-page .page-tip { color: #d7dee7; }
+
+@media (prefers-reduced-motion: reduce) {
+  .home-section { animation: none; opacity: 1; transform: none; }
+}
+
+/* ================================================================
+   上传区：左侧步骤列决定高度，右侧预览卡片绝对定位等高填充
+   —— 预览卡片不再按画布自身比例撑高，避免超出左侧一截
+   ================================================================ */
+body.home-page .upload-grid { align-items: stretch; }
+body.home-page .upload-steps { min-width: 0; }
+body.home-page .upload-preview-wrap { position: relative; min-width: 0; }
+body.home-page .upload-preview {
+  position: absolute;
+  inset: 0;
+  margin-bottom: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+body.home-page .upload-preview .canvas-box {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #0d1218;
+  border-radius: 8px;
+}
+body.home-page .upload-preview .canvas-box canvas#stage {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  background: transparent;
+  border-radius: 0;
+}
+body.home-page .upload-preview .hint-line { flex: none; }
+body.home-page .upload-grid .card > h2 { font-size: 16px; }
+
+/* ================================================================
+   分区右上角工具组：统一成磨砂胶囊，避免白色按钮突兀
+   ================================================================ */
+.home-page .section-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+}
+.home-page .section-tools .sel,
+.home-page .section-tools .btn {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(255, 255, 255, 0.65);
+  color: #1a1f26;
+}
+.home-page .section-tools .sel { padding: 6px 10px; }
+.home-page .section-tools .btn:hover { background: #fff; border-color: #c3cad3; }
+.home-page .section-tools .btn.danger {
+  color: var(--err);
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(255, 245, 244, 0.86);
+}
+.home-page .section-tools .btn.danger:hover { background: #ffe9e7; }
+
+/* ================================================================
+   详情页：新顶栏固定定位留白 + 顶部标题在深色背景上的可读性
+   ================================================================ */
+#topbar + .view { padding-top: 82px; }
+#detailBox .detail-head h1 { color: #fff; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55); }
+#detailBox .detail-head .back { color: #cfe0ff; }
+
+/* ================================================================
+   详情页：画面区左侧 + 帧区/进度条面板放在右侧
+   ================================================================ */
+.player-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+.player-main { min-width: 0; }
+.frame-panel {
+  min-width: 0;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-left: 14px;
+  border-left: 1px solid #eef1f4;
+}
+.frame-panel-head {
+  display: flex; align-items: baseline; gap: 8px;
+  flex-wrap: wrap; margin-bottom: 8px;
+}
+.frame-panel-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--mut); }
+@media (max-width: 900px) {
+  .player-layout { grid-template-columns: 1fr; }
+  .frame-panel {
+    max-height: none; overflow: visible;
+    padding-left: 0; border-left: 0;
+  }
+}
+
+/* ================================================================
+   帧区间归并 + 区间进度条（拖动查看该区间内的帧）
+   ================================================================ */
+.range-groups { display: flex; flex-direction: column; gap: 8px; }
+.range-group {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid #eef1f4;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+.range-group.hot { border-color: #f5c2c0; background: #fff7f7; }
+.range-head { display: flex; align-items: center; gap: 8px; }
+.range-label {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px; color: #495260; white-space: nowrap;
+}
+.range-count { margin-left: auto; flex: none; }
+.range-slider { display: flex; align-items: center; gap: 8px; }
+.frame-scrub { flex: 1; min-width: 0; accent-color: var(--pri); cursor: pointer; }
+.scrub-now { flex: none; min-width: 52px; text-align: right; }

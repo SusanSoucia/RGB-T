@@ -15,6 +15,11 @@ import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+# Windows 上 mimetypes 从注册表读映射，常常不认识 .webp，
+# 会以 application/octet-stream 返回，个别浏览器会拒绝渲染
+import mimetypes
+mimetypes.add_type("image/webp", ".webp")
+
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
     def end_headers(self) -> None:

@@ -163,6 +163,17 @@ function logoutLocal() {
  * 未登录直接 replace 到 login.html（用 replace 避免"后退"回到受保护页面）。
  */
 async function requireAuth() {
+  // ── DEV-PREVIEW：仅本地无后端时预览页面骨架用，正式环境请删除本段 ──
+  // 开启：浏览器控制台执行  localStorage.setItem('devPreview','1')  再刷新
+  // 关闭：localStorage.removeItem('devPreview')
+  // 说明：开启后 tasks/upload/task/alerts 页面不再跳回登录页，
+  //       但所有数据请求仍会失败（后端没启动），列表为空属正常现象。
+  if (localStorage.getItem('devPreview') === '1') {
+    AUTH.user = { username: 'preview', display_name: '预览用户', role: 'admin' };
+    AUTH.token = 'dev-preview';
+    return AUTH.user;
+  }
+  // ── DEV-PREVIEW 结束 ──
   if (!AUTH.token) {
     location.replace('login.html');
     throw new Error('未登录');
@@ -176,20 +187,20 @@ async function requireAuth() {
   }
 }
 
-/** 注入顶栏。active: logs | tasks | alerts */
+/** 注入顶栏（与首页同款新导航）。active: tasks | alerts | upload */
 function mountTopbar(active) {
   const host = $('#topbar');
   if (!host) return;
   const user = AUTH.user;
   host.innerHTML = `
-    <header class="topbar">
+    <header class="home-nav">
       <div class="brand"><span class="logo">◤◢</span><span>反无人机检测与预警系统</span></div>
-      <nav class="nav">
-        <a href="tasks.html" class="${active === 'tasks' ? 'active' : ''}">检测任务</a>
-        <a href="alerts.html" class="${active === 'alerts' ? 'active' : ''}">报警情况</a>
-        <a href="upload.html" class="${active === 'upload' ? 'active' : ''}">上传素材</a>
+      <nav class="home-nav-links">
+        <a href="home.html#secTasks" class="${active === 'tasks' ? 'active' : ''}">检测任务</a>
+        <a href="home.html#secAlerts" class="${active === 'alerts' ? 'active' : ''}">报警情况</a>
+        <a href="home.html#secUpload" class="${active === 'upload' ? 'active' : ''}">上传素材</a>
       </nav>
-      <div class="topbar-right">
+      <div class="home-nav-right">
         <span class="who">${user
           ? esc(`${user.display_name || user.username}（${user.role === 'admin' ? '管理员' : '用户'}）`)
           : ''}</span>
@@ -209,7 +220,7 @@ async function redirectIfLoggedIn() {
   if (!AUTH.token) return false;
   try {
     AUTH.user = await api('/auth/me');
-    location.replace('tasks.html');
+    location.replace('home.html');
     return true;
   } catch {
     AUTH.token = '';

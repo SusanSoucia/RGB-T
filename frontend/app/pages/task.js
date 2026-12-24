@@ -46,11 +46,129 @@
   const hotFrames = frames.filter((f) => f.intrusion_count > 0);
   const stride = media.frame_stride || 1;
 
+  let jumpToFrame = () => {};
+  let scrubDragging = false;
+  window.addEventListener('pointerup', () => { scrubDragging = false; });
+
+  /** 把连续帧归并成区间：相邻帧的帧号差不超过抽帧步长就算同一段 */
+  function groupConsecutive(list, step) {
+    const sorted = [...list].sort((a, b) => a.frame_index - b.frame_index);
+    const groups = [];
+    for (const f of sorted) {
+      const last = groups[groups.length - 1];
+      if (last && f.frame_index - last[last.length - 1].frame_index <= (step || 1)) {
+        last.push(f);
+      } else {
+        groups.push([f]);
+      }
+    }
+    return groups;
+  }
+
+  /** 全部处理帧：按「报警 / 正常」连续段归并 */
+  function groupByStatus(list, step) {
+    const sorted = [...list].sort((a, b) => a.frame_index - b.frame_index);
+    const groups = [];
+    for (const f of sorted) {
+      const hot = (f.intrusion_count || 0) > 0;
+      const last = groups[groups.length - 1];
+      if (last && last.hot === hot &&
+          f.frame_index - last.frames[last.frames.length - 1].frame_index <= (step || 1)) {
+        last.frames.push(f);
+      } else {
+        groups.push({ hot, frames: [f] });
+      }
+    }
+    return groups;
+  }
+
+  function rangeLabel(framesGroup) {
+    const a = framesGroup[0].frame_index;
+    const b = framesGroup[framesGroup.length - 1].frame_index;
+    return a === b ? `帧 ${a}` : `帧 ${a}–${b}`;
+  }
+
+  function groupHtml(group, showStatus) {
+    const list = group.frames;
+    const hot = !!group.hot;
+    const count = list.length;
+    const slider = (isVideo && count > 1)
+      ? `<input type="range" class="frame-scrub" min="0" max="${count - 1}" step="1" value="0" title="拖动查看这一区间的帧" />`
+      : '';
+    return `<div class="range-group${hot ? ' hot' : ''}">
+      <div class="range-head">
+        ${showStatus ? `<span class="tag ${hot ? 'err' : 'mut'}">${hot ? '报警' : '正常'}</span>` : '<span class="tag err">报警</span>'}
+        <span class="range-label">${rangeLabel(list)}</span>
+        <span class="range-count muted-small">${count} 帧</span>
+      </div>
+      ${slider ? `<div class="range-slider">
+        ${slider}
+        <span class="scrub-now muted-small">帧 ${list[0].frame_index}</span>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function bindScrubbers(container, groups) {
+    container.querySelectorAll('.range-group').forEach((row, idx) => {
+      const slider = row.querySelector('.frame-scrub');
+      if (!slider) return;
+      const g = groups[idx];
+      const now = row.querySelector('.scrub-now');
+      slider.addEventListener('input', () => {
+        const f = g.frames[Number(slider.value)];
+        if (!f) return;
+        if (now) now.textContent = '帧 ' + f.frame_index;
+        jumpToFrame(f);
+      });
+      slider.addEventListener('pointerdown', () => { scrubDragging = true; });
+      // 松开后只恢复实时刷新，不重建 DOM（避免把滑块位置重置回 0）
+      const finish = () => { scrubDragging = false; };
+      slider.addEventListener('change', finish);
+    });
+  }
+
+  function renderChips() {
+    if (scrubDragging) return;
+    const hot = frames.filter((f) => (f.intrusion_count || 0) > 0);
+    const hotCount = $('#hotCount');
+    if (hotCount) hotCount.textContent = hot.length;
+
+    const hotWrap = $('#hotChipsWrap');
+    if (hotWrap) {
+      const groups = groupConsecutive(hot, stride).map((fl) => ({ hot: true, frames: fl }));
+      hotWrap.innerHTML = groups.length
+        ? `<div class="range-groups">${groups.map((g) => groupHtml(g, false)).join('')}</div>`
+        : '<div class="empty" style="padding:18px" id="hotEmpty">该任务没有产生侵入告警。检查是否设置了警戒区域，或目标是否落在区域外。</div>';
+      bindScrubbers(hotWrap, groups);
+    }
+
+    const marks = $('#seekMarks');
+    if (marks && isVideo) {
+      const dur = media.duration_ms || 0;
+      marks.innerHTML = frames
+        .filter((f) => (f.intrusion_count || 0) > 0 && f.frame_ts_ms != null)
+        .map((f) => {
+          const pct = dur ? (f.frame_ts_ms / dur) * 100 : 0;
+          return `<div class="mark" style="left:${Math.min(100, Math.max(0, pct))}%"
+                    title="第 ${f.frame_index} 帧 · 侵入 ${f.intrusion_count} 个"></div>`;
+        }).join('');
+    }
+
+    const all = $('#allChips');
+    if (all) {
+      const groups = groupByStatus(frames, stride);
+      all.innerHTML = groups.length
+        ? `<div class="range-groups">${groups.map((g) => groupHtml(g, true)).join('')}</div>`
+        : '<span class="muted-small" id="allChipsEmpty">暂无（等待第一帧…）</span>';
+      bindScrubbers(all, groups);
+    }
+  }
+
   document.title = `${media.original_name || '检测任务 ' + task.id} · 检测详情`;
 
   detailBox.innerHTML = `
     <div class="detail-head">
-      <a class="back" href="tasks.html">← 返回列表</a>
+      <a class="back" href="home.html#secTasks">← 返回列表</a>
       <h1>${esc(media.original_name || '检测任务 ' + task.id)}</h1>
       ${statusTag(task.status)}
       <span class="tag mut">${task.requested_mode}${task.actual_mode ? ' → ' + task.actual_mode : ''}</span>
@@ -91,71 +209,71 @@
         <span class="spacer"></span>
         ${isVideo ? '<button class="btn sm" id="btnDownload">下载标注视频</button>' : ''}
       </div>
-      <div class="player">
-        <div class="media-box">
-          <div class="fit" id="fitBox">
-            ${isVideo
-              ? '<video id="vid" muted playsinline preload="auto"></video>'
-              : '<img class="frame" id="still" alt="检测帧" />'}
-            <canvas class="overlay" id="overlay"></canvas>
+      <div class="player-layout">
+        <div class="player-main">
+          <div class="player">
+            <div class="media-box">
+              <div class="fit" id="fitBox">
+                ${isVideo
+                  ? '<video id="vid" muted playsinline preload="auto"></video>'
+                  : '<img class="frame" id="still" alt="检测帧" />'}
+                <canvas class="overlay" id="overlay"></canvas>
+              </div>
+            </div>
           </div>
+
+          ${isVideo ? `
+          <div class="seek" id="seek" title="点击或拖动跳看（仅可跳到已处理区间）">
+            <div class="track"></div>
+            <div class="buffer" id="seekBuffer"></div>
+            <div class="fill" id="seekFill"></div>
+            <div class="knob" id="seekKnob"></div>
+            <div id="seekMarks" style="position:absolute;inset:0;pointer-events:none">
+              ${hotFrames.filter((f) => f.frame_ts_ms != null).map((f) => {
+                const dur = media.duration_ms || 0;
+                const pct = dur ? (f.frame_ts_ms / dur) * 100 : 0;
+                return `<div class="mark" style="left:${Math.min(100, Math.max(0, pct))}%"
+                          title="第 ${f.frame_index} 帧 · 侵入 ${f.intrusion_count} 个"></div>`;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="controls">
+            <button class="btn sm" id="btnPlay">暂停</button>
+            <button class="btn sm" id="btnPrevFrame">◀ 上一帧</button>
+            <button class="btn sm" id="btnNextFrame">下一帧 ▶</button>
+            <span class="time" id="clock">00:00 / ${fmtClock(media.duration_ms || 0)}</span>
+            <span class="spacer"></span>
+            <span class="muted-small">自动播放（已静音）</span>
+            <span class="frame-badge" id="frameBadge">—</span>
+          </div>
+          ` : `
+          <div class="controls">
+            <span class="frame-badge" id="frameBadge">—</span>
+            <span class="spacer"></span>
+            <span class="muted-small">静态图片，无时间轴</span>
+          </div>
+          `}
         </div>
-      </div>
 
-      ${isVideo ? `
-      <div class="seek" id="seek" title="点击或拖动跳看（仅可跳到已处理区间）">
-        <div class="track"></div>
-        <div class="buffer" id="seekBuffer"></div>
-        <div class="fill" id="seekFill"></div>
-        <div class="knob" id="seekKnob"></div>
-        <div id="seekMarks" style="position:absolute;inset:0;pointer-events:none">
-          ${hotFrames.filter((f) => f.frame_ts_ms != null).map((f) => {
-            const dur = media.duration_ms || 0;
-            const pct = dur ? (f.frame_ts_ms / dur) * 100 : 0;
-            return `<div class="mark" style="left:${Math.min(100, Math.max(0, pct))}%"
-                      title="第 ${f.frame_index} 帧 · 侵入 ${f.intrusion_count} 个"></div>`;
-          }).join('')}
-        </div>
-      </div>
+        <aside class="frame-panel">
+          <div class="frame-panel-head">
+            <h3>报警帧（共 <span id="hotCount">${hotFrames.length}</span> 帧）</h3>
+            <span class="muted-small">按区间归并，拖动查看</span>
+          </div>
+          <div id="hotChipsWrap"></div>
 
-      <div class="controls">
-        <button class="btn sm" id="btnPlay">暂停</button>
-        <button class="btn sm" id="btnPrevFrame">◀ 上一帧</button>
-        <button class="btn sm" id="btnNextFrame">下一帧 ▶</button>
-        <span class="time" id="clock">00:00 / ${fmtClock(media.duration_ms || 0)}</span>
-        <span class="spacer"></span>
-        <span class="muted-small">自动播放（已静音）</span>
-        <span class="frame-badge" id="frameBadge">—</span>
-      </div>
-      ` : `
-      <div class="controls">
-        <span class="frame-badge" id="frameBadge">—</span>
-        <span class="spacer"></span>
-        <span class="muted-small">静态图片，无时间轴</span>
-      </div>
-      `}
-    </div>
-
-    <div class="card">
-      <h2>报警帧（共 <span id="hotCount">${hotFrames.length}</span> 帧，点击快速跳转）</h2>
-      <div id="hotChipsWrap">
-        ${hotFrames.length
-          ? `<div class="frame-chips" id="hotChips">${hotFrames.map((f) =>
-              `<button class="chip hot" data-ts="${f.frame_ts_ms ?? ''}">
-                帧 ${f.frame_index}${f.frame_ts_ms != null ? ' · ' + fmtClock(f.frame_ts_ms) : ''} · 侵入${f.intrusion_count}
-               </button>`).join('')}</div>`
-          : '<div class="empty" style="padding:18px" id="hotEmpty">该任务没有产生侵入告警。检查是否设置了警戒区域，或目标是否落在区域外。</div>'}
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>全部处理帧（每 ${stride} 帧一个，处理中会持续增加）</h2>
-      <div class="frame-chips" id="allChips">
-        ${frames.map((f) => `<button class="chip ${f.intrusion_count ? 'hot' : ''}"
-            data-ts="${f.frame_ts_ms ?? ''}">帧 ${f.frame_index}${f.intrusion_count ? ' ⚠' : ''}</button>`).join('')
-          || '<span class="muted-small" id="allChipsEmpty">暂无（等待第一帧…）</span>'}
+          <div class="frame-panel-head" style="margin-top:14px">
+            <h3>全部处理帧</h3>
+            <span class="muted-small">连续状态归并</span>
+          </div>
+          <div id="allChips"></div>
+        </aside>
       </div>
     </div>`;
+
+  // 初始渲染帧区间（之后实时处理中会由 renderChips 刷新）
+  renderChips();
 
   // 方案 A：任务异步执行时，播放器初始化完成后由 startLive() 接管实时叠加，
   const btnCancel = $('#btnCancel');
@@ -605,19 +723,14 @@
   window.addEventListener('mousemove', (e) => { if (dragging) seekTo(e.clientX); });
   window.addEventListener('mouseup', () => { dragging = false; });
 
-  // 报警帧 / 全部处理帧 的快捷跳转。
-  // 注意：处理中这些 chip 会被**反复重建**（帧数在增长），所以用事件委托，
-  // 不能像以前那样在页面加载时逐个绑定 onclick。
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest && e.target.closest('.chip');
-    if (!btn) return;
-    const ts = btn.dataset.ts;
-    if (ts === '' || ts == null) { toast('该帧没有时间戳', true); return; }
+  // 帧区间进度条：拖动时跳转到对应帧（上方画面同步显示）
+  jumpToFrame = (f) => {
+    if (!f || f.frame_ts_ms == null) { toast('该帧没有时间戳', true); return; }
     // 选帧后**保持暂停**，方便停在画面上看框和区域
     vid.pause();
-    vid.currentTime = clampToFrontier(Number(ts)) / 1000;
-    fitBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  });
+    vid.currentTime = clampToFrontier(Number(f.frame_ts_ms)) / 1000;
+    updateOverlay(true);
+  };
 
   redraw = () => {
     if (vid.videoWidth) renderFrameBoxes(currentFrame, vid.videoWidth, vid.videoHeight);
@@ -676,42 +789,7 @@
     return ms;
   }
 
-  function renderChips() {
-    const hot = frames.filter((f) => f.intrusion_count > 0);
-    const hotCount = $('#hotCount');
-    if (hotCount) hotCount.textContent = hot.length;
-
-    const hotWrap = $('#hotChipsWrap');
-    if (hotWrap) {
-      hotWrap.innerHTML = hot.length
-        ? `<div class="frame-chips" id="hotChips">${hot.map((f) =>
-            `<button class="chip hot" data-ts="${f.frame_ts_ms ?? ''}">
-              帧 ${f.frame_index}${f.frame_ts_ms != null ? ' · ' + fmtClock(f.frame_ts_ms) : ''} · 侵入${f.intrusion_count}
-             </button>`).join('')}</div>`
-        : '<div class="empty" style="padding:18px" id="hotEmpty">该任务没有产生侵入告警。检查是否设置了警戒区域，或目标是否落在区域外。</div>';
-    }
-
-    const marks = $('#seekMarks');
-    if (marks && isVideo) {
-      const dur = media.duration_ms || 0;
-      marks.innerHTML = frames
-        .filter((f) => f.intrusion_count > 0 && f.frame_ts_ms != null)
-        .map((f) => {
-          const pct = dur ? (f.frame_ts_ms / dur) * 100 : 0;
-          return `<div class="mark" style="left:${Math.min(100, Math.max(0, pct))}%"
-                    title="第 ${f.frame_index} 帧 · 侵入 ${f.intrusion_count} 个"></div>`;
-        }).join('');
-    }
-
-    const all = $('#allChips');
-    if (all) {
-      all.innerHTML = frames.map((f) =>
-        `<button class="chip ${f.intrusion_count ? 'hot' : ''}" data-ts="${f.frame_ts_ms ?? ''}">帧 ${f.frame_index}${f.intrusion_count ? ' ⚠' : ''}</button>`).join('')
-        || '<span class="muted-small" id="allChipsEmpty">暂无（等待第一帧…）</span>';
-    }
-  }
-
-  /** 收到一帧检测结果：并入本地数据 → 刷新 chip → 跟随播放头 */
+  /** 收到一帧检测结果：并入本地数据 → 刷新区间 → 跟随播放头 */
   function onLiveFrame(m) {
     if (m.frame_index == null) return;
     const entry = {
