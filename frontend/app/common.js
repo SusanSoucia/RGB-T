@@ -163,17 +163,6 @@ function logoutLocal() {
  * 未登录直接 replace 到 login.html（用 replace 避免"后退"回到受保护页面）。
  */
 async function requireAuth() {
-  // ── DEV-PREVIEW：仅本地无后端时预览页面骨架用，正式环境请删除本段 ──
-  // 开启：浏览器控制台执行  localStorage.setItem('devPreview','1')  再刷新
-  // 关闭：localStorage.removeItem('devPreview')
-  // 说明：开启后 tasks/upload/task/alerts 页面不再跳回登录页，
-  //       但所有数据请求仍会失败（后端没启动），列表为空属正常现象。
-  if (localStorage.getItem('devPreview') === '1') {
-    AUTH.user = { username: 'preview', display_name: '预览用户', role: 'admin' };
-    AUTH.token = 'dev-preview';
-    return AUTH.user;
-  }
-  // ── DEV-PREVIEW 结束 ──
   if (!AUTH.token) {
     location.replace('login.html');
     throw new Error('未登录');

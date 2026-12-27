@@ -152,41 +152,110 @@ function initUpload() {
       });
     }
 
-    $('#btnUpload').onclick = async () => {
-      const f = $('#fileRgb').files[0];
-      const msg = $('#uploadMsg');
-      msg.innerHTML = '';
-      if (!f) { msg.innerHTML = '<div class="form-err">请先选择可见光文件</div>'; return; }
+    const uploadBtn = $('#btnUpload');
+    let uploadRequest = null;
+    const mediaType = (file) => file && file.type.startsWith('image/') ? 'image' : 'video';
+    const uploadBytes = (n) => {
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+      return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    };
 
+    function updatePairStatus() {
+      const rgb = $('#fileRgb').files[0];
+      const ir = $('#fileIr').files[0];
+      const box = $('#pairStatus');
+      const mode = $('#mode').value;
+      if (!rgb && ir) box.textContent = '请先选择可见光文件；红外文件不能单独上传。';
+      else if (rgb && ir && mediaType(rgb) !== mediaType(ir)) box.textContent = '两路素材类型不一致，请选择同为图片或同为视频的文件。';
+      else if (rgb && ir) box.textContent = `已配对：${rgb.name} + ${ir.name}。可使用自动、可见光、红外或双模态模式。`;
+      else if (rgb) box.textContent = mode === 'ir' || mode === 'fusion'
+        ? '当前没有红外文件；红外和双模态模式不可用。'
+        : '已选择可见光素材。红外为可选项。';
+      else box.textContent = '红外文件可选；选择后将与可见光文件一起上传。';
+      $('#modeHint').textContent = mode === 'ir' || mode === 'fusion'
+        ? '此模式要求红外文件与可见光文件成对上传。'
+        : mode === 'rgb' ? '仅使用可见光通道，不需要红外文件。'
+          : '自动模式根据素材情况选择检测通道；有红外素材时也可能采用双模态。';
+    }
+    $('#fileRgb').addEventListener('change', updatePairStatus);
+    $('#fileIr').addEventListener('change', updatePairStatus);
+    $('#mode').addEventListener('change', updatePairStatus);
+
+    function uploadMedia() {
+      const f = $('#fileRgb').files[0];
+      const ir = $('#fileIr').files[0];
+      const msg = $('#uploadMsg');
+      if (!f) { msg.innerHTML = '<div class="form-err">请先选择可见光文件</div>'; return; }
+      if (ir && mediaType(f) !== mediaType(ir)) {
+        msg.innerHTML = '<div class="form-err">可见光与红外素材类型不一致，请选择两张图片或两个视频。</div>'; return;
+      }
       const fd = new FormData();
       fd.append('file', f);
-      const ir = $('#fileIr').files[0];
       if (ir) fd.append('ir_file', ir);
-
-      const btn = $('#btnUpload');
-      btn.disabled = true;
-      btn.textContent = '上传中…（可以先画框）';
-      try {
-        const media = await api('/media', { method: 'POST', body: fd });
+      const xhr = new XMLHttpRequest();
+      uploadRequest = xhr;
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = '上传中…';
+      msg.innerHTML = `<div class="upload-progress"><div class="upload-progress-head"><span>准备上传…</span><span data-pct>0%</span></div><div class="upload-progress-track"><div data-fill></div></div><button type="button" class="btn sm" data-cancel-upload>取消上传</button></div>`;
+      const pct = $('[data-pct]', msg), fill = $('[data-fill]', msg);
+      $('[data-cancel-upload]', msg).onclick = () => xhr.abort();
+      xhr.open('POST', API_BASE + '/api/media');
+      if (AUTH.token) xhr.setRequestHeader('Authorization', `Bearer ${AUTH.token}`);
+      xhr.upload.onprogress = (e) => {
+        const n = e.lengthComputable ? Math.min(100, Math.round(e.loaded / e.total * 100)) : null;
+        pct.textContent = n == null ? `${uploadBytes(e.loaded)} 已发送` : `${n}% · ${uploadBytes(e.loaded)} / ${uploadBytes(e.total)}`;
+        if (n != null) fill.style.width = `${n}%`;
+      };
+      xhr.onload = async () => {
+        uploadRequest = null;
+        if (xhr.status === 401) {
+          logoutLocal();
+          location.replace('login.html');
+          return;
+        }
+        let data;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { data = null; }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          const error = new Error(data?.message || data?.detail || `HTTP ${xhr.status}`);
+          error.code = data?.code;
+          failUpload(error);
+          return;
+        }
+        const media = data;
         st.media = media;
         msg.innerHTML = `<div class="form-ok">上传成功：${esc(media.original_name)}（${media.media_type}${media.width ? '，' + media.width + '×' + media.height : ''}${media.has_ir ? '，含红外' : ''}）</div>`;
         $('#cardRegion').style.display = '';
         $('#cardDetect').style.display = '';
-        if (!st.img) {
-          await loadPoster();
-        } else {
+        if (!st.img) await loadPoster();
+        else {
           st.previewTag = `${media.original_name}（服务端已入库）`;
           $('#stageHint').textContent = `${st.previewTag} · ${st.img.naturalWidth}×${st.img.naturalHeight}`;
         }
         await refreshRegions();
         await flushPending();
-      } catch (err) {
-        msg.innerHTML = `<div class="form-err">上传失败：${esc(err.message)}</div>`;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '上传';
-      }
-    };
+      };
+      xhr.onerror = () => { uploadRequest = null; failUpload(new Error('网络连接中断')); };
+      xhr.onabort = () => {
+        uploadRequest = null;
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = '上传';
+        msg.innerHTML = '<div class="form-err">已取消上传。可以重新上传所选文件。</div>';
+      };
+      xhr.send(fd);
+    }
+
+    function failUpload(err) {
+      uploadBtn.disabled = false;
+      uploadBtn.textContent = '重试上传';
+      const modeAdvice = err.code === 'MEDIA_TOO_LARGE' ? '请压缩文件后重试。'
+        : err.code === 'MEDIA_UNSUPPORTED_FORMAT' ? '请改用支持的图片或视频格式。' : '';
+      $('#uploadMsg').innerHTML = `<div class="form-err">上传失败：${esc(err.message)} ${modeAdvice}</div><button type="button" class="btn sm" data-retry-upload>重试上传</button>`;
+      $('[data-retry-upload]', $('#uploadMsg')).onclick = uploadMedia;
+    }
+
+    uploadBtn.onclick = uploadMedia;
 
     async function loadPoster() {
       try {
@@ -458,13 +527,18 @@ function initUpload() {
 
     $('#btnDetect').onclick = async () => {
       if (!st.media) return;
+      const mode = $('#mode').value;
+      if ((mode === 'ir' || mode === 'fusion') && !st.media.has_ir) {
+        $('#detectMsg').innerHTML = '<div class="form-err">所选模式需要红外通道。请先选择红外文件并重新上传，或改用自动/可见光模式。</div>';
+        return;
+      }
       const btn = $('#btnDetect');
       const msg = $('#detectMsg');
       msg.innerHTML = '';
       btn.disabled = true;
       btn.textContent = '检测中…';
       try {
-        const task = await api('/detect-tasks', { method: 'POST', body: { media_id: st.media.id, requested_mode: $('#mode').value } });
+        const task = await api('/detect-tasks', { method: 'POST', body: { media_id: st.media.id, requested_mode: mode } });
         location.href = `task.html?id=${task.id}`;
       } catch (err) {
         msg.innerHTML = `<div class="form-err">检测失败：${esc(err.message)}</div>`;
@@ -677,6 +751,9 @@ function initTasks() {
       const dur = m.duration_ms != null ? fmtDuration(m.duration_ms) : '—';
       const mode = `${t.requested_mode}${t.actual_mode && t.actual_mode !== t.requested_mode ? ' → ' + t.actual_mode : ''}`;
       const running = t.status === 'running' || t.status === 'pending';
+      const stateHint = t.status === 'pending' ? '任务正在等待执行' : t.status === 'running'
+        ? `正在处理 ${t.frames_processed ?? 0}${frames !== '—' ? ' / ' + frames : ''} 帧`
+        : (t.status === 'failed' || t.status === 'timeout') ? (t.error_message || '可重试任务') : '';
       return `<tr data-id="${t.id}">
         <td><input type="checkbox" class="rowchk" data-id="${t.id}" ${state.selected.has(t.id) ? 'checked' : ''} /></td>
         <td class="mono">${t.id}</td>
@@ -687,12 +764,12 @@ function initTasks() {
         <td class="mono">${frames}</td>
         <td class="mono">${dur}</td>
         <td class="mono">${mode}</td>
-        <td>${statusTag(t.status)}</td>
+        <td title="${esc(stateHint)}">${statusTag(t.status)}${stateHint ? `<div class="muted-small">${esc(stateHint)}</div>` : ''}</td>
         <td class="mono">${t.frames_processed}</td>
         <td class="mono">${t.elapsed_ms != null ? t.elapsed_ms + ' ms' : '—'}</td>
         <td class="mono">${fmtTime(t.created_at)}</td>
         <td class="ops">${running
-          ? `<span class="muted-small">${t.status === 'pending' ? '排队中' : '执行中'}</span>`
+          ? `<button class="btn sm" data-cancel="${t.id}">取消</button>`
           : `<button class="btn sm" data-retry="${t.id}">重试</button>
              <button class="btn sm danger" data-del="${t.id}">删除</button>`}</td>
       </tr>`;
@@ -774,6 +851,9 @@ function initTasks() {
       });
       $$('button[data-retry]', box).forEach((btn) => {
         btn.onclick = () => retryTask(Number(btn.dataset.retry));
+      });
+      $$('button[data-cancel]', box).forEach((btn) => {
+        btn.onclick = () => cancelTask(Number(btn.dataset.cancel), btn);
       });
     }
 
@@ -868,6 +948,20 @@ function initTasks() {
         await load();
       } catch (err) {
         toast(`重试失败：${err.message}${err.code ? '（' + err.code + '）' : ''}`, true);
+      }
+    }
+
+    async function cancelTask(id, btn) {
+      btn.disabled = true;
+      btn.textContent = '取消中…';
+      try {
+        await api(`/detect-tasks/${id}/cancel`, { method: 'POST' });
+        toast(`任务 #${id} 已请求取消`);
+        await load();
+      } catch (err) {
+        toast(`取消失败：${err.message}${err.code ? '（' + err.code + '）' : ''}`, true);
+        btn.disabled = false;
+        btn.textContent = '取消';
       }
     }
 

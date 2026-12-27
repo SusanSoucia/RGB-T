@@ -174,6 +174,11 @@
       <span class="tag mut">${task.requested_mode}${task.actual_mode ? ' → ' + task.actual_mode : ''}</span>
       ${(task.status === 'pending' || task.status === 'running') ? '<button class="btn sm" id="btnCancel">取消任务</button>' : ''}
     </div>
+    ${(task.status === 'failed' || task.status === 'timeout') && task.error_message
+      ? `<div class="form-err task-error"><b>${task.status === 'timeout' ? '任务超时' : '检测失败'}：</b>${esc(task.error_message)}。可返回任务列表重试。</div>`
+      : task.status === 'pending' ? '<div class="task-state-note">任务已提交，正在等待执行。</div>'
+        : task.status === 'running' ? `<div class="task-state-note">检测正在进行，已处理 ${task.frames_processed ?? 0}${media.total_frames != null ? ` / ${media.total_frames}` : ''} 帧。</div>`
+          : task.status === 'cancelled' ? '<div class="task-state-note">任务已取消，已处理的部分结果仍可查看。</div>' : ''}
 
     <div class="card">
       <h2>基本信息</h2>

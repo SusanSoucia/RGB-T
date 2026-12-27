@@ -45,6 +45,7 @@
             </p>
             <label class="fld">红外文件（可选，成对才会用 T / 融合模式）</label>
             <input type="file" id="fileIr" accept="video/*,image/*" />
+            <div id="pairStatus" class="upload-note" aria-live="polite">红外文件可选；选择后将与可见光文件一起上传。</div>
             <div class="row-btns">
               <button class="btn primary" id="btnUpload">上传</button>
             </div>
@@ -79,6 +80,7 @@
               <option value="ir">ir —— 仅热红外</option>
               <option value="fusion">fusion —— 双模态结果级融合</option>
             </select>
+            <div id="modeHint" class="upload-note" aria-live="polite">自动模式根据素材情况选择检测通道。红外和双模态模式需要成对的红外素材。</div>
             <div class="row-btns">
               <button class="btn primary" id="btnDetect">开始检测</button>
             </div>
